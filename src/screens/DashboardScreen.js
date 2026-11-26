@@ -2,14 +2,29 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Banner } from '../components/Banner';
 import { StatusRow } from '../components/StatusRow';
 import TemperatureChart from '../components/TemperatureChart';
-import { ALERT_DELAY_SEC, TEMP_MAX, TEMP_MIN, TOPIC_WILDCARD, USE_CLOUD } from '../config/fridge';
+import { STALE_SEC, TEMP_MAX, TEMP_MIN, TOPIC_WILDCARD, USE_CLOUD } from '../config/fridge';
+import { doorAlertMessage, tempAlertMessage } from '../utils/alerts';
 import { fmtDuration } from '../utils/time';
 
 // Ecran "tableau de bord" : purement presentatif, il recoit l'etat en props.
-export default function DashboardScreen({ mqtt, alerts }) {
-  const { brokerStatus, sensorStatus, temp, hum, lastSeen, errorMsg, history } = mqtt;
-  const { alertActive, sensorOffline, watching, elapsedSec, remainingSec } = alerts;
+export default function DashboardScreen({ mqtt, alerts, sync }) {
+  const { brokerStatus, sensorStatus, temp, hum, measureTs, lastSeen, door, tempAlert, doorAlert, errorMsg, history } = mqtt;
+  const { alertActive, sensorOffline, stale, staleSec } = alerts;
   const hasTemp = temp !== null;
+
+  const histoLabel = !sync?.enabled
+    ? 'non configure'
+    : sync.error
+    ? 'erreur'
+    : `${sync.savedCount} enreg.`;
+
+  const mesureLabel = measureTs
+    ? measureTs.toLocaleTimeString()
+    : lastSeen
+    ? 'heure capteur inconnue'
+    : 'aucune pour l instant';
+
+  const doorLabel = door.open === null ? '--' : door.open ? 'ouverte' : 'fermee';
 
   return (
     <ScrollView style={styles.flex1} contentContainerStyle={styles.content}>
@@ -19,32 +34,27 @@ export default function DashboardScreen({ mqtt, alerts }) {
       <View style={styles.card}>
         <Text style={styles.tempValue}>{hasTemp ? `${temp.toFixed(1)} C` : '--'}</Text>
         <Text style={styles.humValue}>Humidite : {hum !== null ? `${hum.toFixed(0)} %` : '--'}</Text>
-        <Text style={styles.meta}>
-          Derniere mesure : {lastSeen ? lastSeen.toLocaleTimeString() : 'aucune pour l instant'}
-        </Text>
+        <Text style={styles.meta}>Mesure : {mesureLabel}</Text>
       </View>
 
       {/* Courbe de temperature en direct (bande 2-8 C en fond) */}
       <TemperatureChart points={history} min={TEMP_MIN} max={TEMP_MAX} />
 
-      {/* Bannieres de notification */}
-      {alertActive && (
-        <Banner level="danger">
-          {sensorOffline
-            ? 'ALERTE : capteur muet (statut offline)'
-            : `ALERTE : temperature hors plage (${temp.toFixed(1)} C)`}
-        </Banner>
-      )}
-      {!alertActive && watching && (
+      {/* Bannieres : alertes publiees par l'objet + cas vus par l'app */}
+      {sensorOffline && <Banner level="danger">ALERTE : capteur muet (statut offline)</Banner>}
+      {tempAlert?.active && <Banner level="danger">{`ALERTE : ${tempAlertMessage(tempAlert)}`}</Banner>}
+      {doorAlert?.active && <Banner level="danger">{`ALERTE : ${doorAlertMessage(doorAlert)}`}</Banner>}
+      {!alertActive && stale && (
         <Banner level="watch">
-          {`Surveillance : hors plage depuis ${fmtDuration(elapsedSec)} — alerte dans ${fmtDuration(remainingSec)}`}
+          {`Mesure perimee : aucune donnee depuis ${fmtDuration(staleSec)} (seuil ${STALE_SEC}s)`}
         </Banner>
       )}
 
       <StatusRow label="Broker" value={brokerStatus} />
       <StatusRow label="Capteur" value={sensorStatus} />
+      <StatusRow label="Porte" value={doorLabel} />
       <StatusRow label="Mode" value={USE_CLOUD ? 'EMQX Cloud' : 'broker public'} />
-      <StatusRow label="Delai alerte" value={fmtDuration(ALERT_DELAY_SEC)} />
+      <StatusRow label="Historique" value={histoLabel} />
       <Text style={styles.topicInfo}>Topic : {TOPIC_WILDCARD}</Text>
 
       {errorMsg && <Text style={styles.error}>{errorMsg}</Text>}

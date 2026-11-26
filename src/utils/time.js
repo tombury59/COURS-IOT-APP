@@ -6,3 +6,10 @@ export function fmtDuration(totalSec) {
   if (m > 0) return `${m} min${r ? ` ${r}s` : ''}`;
   return `${r}s`;
 }
+
+// Convertit un `ts` du contrat (secondes Unix UTC) en Date.
+// ts absent / 0 => heure inconnue cote objet => on renvoie null.
+export function tsToDate(ts) {
+  if (typeof ts !== 'number' || ts <= 0) return null;
+  return new Date(ts * 1000);
+}

@@ -1,28 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { ALERT_DELAY_MS, ALERT_DELAY_SEC, TEMP_MAX, TEMP_MIN } from '../config/fridge';
-import { fmtDuration } from '../utils/time';
+import { STALE_SEC } from '../config/fridge';
+import { doorAlertMessage, tempAlertMessage } from '../utils/alerts';
 
-// Hook : le "moteur d'alerte" de la chaine du froid.
-// Entrees : la temperature et le statut capteur (venant de useFridgeMqtt).
-// Sorties : l'etat d'alerte derive + le journal horodate.
+// Hook : agrege l'etat d'alerte de la chaine du froid.
 //
-// Regles :
-//  - une temperature hors plage ne declenche PAS l'alerte tout de suite :
-//    on attend ALERT_DELAY_SEC en continu (anti ouverture de porte).
-//  - un statut "offline" (LWT) = alerte "capteur muet" immediate.
-export function useColdChainAlerts({ temp, sensorStatus }) {
-  const [tempAlertActive, setTempAlertActive] = useState(false); // hors plage CONFIRMEE
-  const [outOfRangeSince, setOutOfRangeSince] = useState(null);
+// Depuis le contrat MQTT, c'est l'OBJET qui calcule les alertes temperature
+// et porte (avec sa temporisation) et les publie (topics retenus). L'app ne
+// recalcule donc plus rien : elle ECOUTE ces alertes, tient un journal des
+// transitions, et y ajoute deux cas qu'elle seule voit :
+//   - "capteur muet"   : status == offline (LWT du broker)
+//   - "mesure perimee"  : plus aucune mesure recue depuis STALE_SEC
+export function useColdChainAlerts({ sensorStatus, tempAlert, doorAlert, lastSeen }) {
   const [alerts, setAlerts] = useState([]); // journal (plus recent en tete)
-  const [now, setNow] = useState(Date.now()); // horloge pour le compte a rebours
+  const [now, setNow] = useState(Date.now()); // horloge pour la detection "perimee"
 
-  // Refs pour que le setInterval (cree une seule fois) lise toujours les
-  // dernieres valeurs, sans etre piege par une closure obsolete.
-  const latest = useRef({ temp: null, sensorStatus: 'inconnu' });
-  latest.current = { temp, sensorStatus };
-  const outOfRangeSinceRef = useRef(null);
-  const tempAlertActiveRef = useRef(false);
-  const prevSensorRef = useRef('inconnu');
+  const prevTempKey = useRef('init');
+  const prevDoorKey = useRef('init');
+  const prevSensor = useRef('inconnu');
+  const prevStale = useRef(false);
 
   function pushAlert(level, message) {
     setAlerts((prev) =>
@@ -30,57 +25,54 @@ export function useColdChainAlerts({ temp, sensorStatus }) {
     );
   }
 
+  // Horloge 1 s (uniquement pour "mesure perimee" et l'affichage relatif).
   useEffect(() => {
-    const id = setInterval(() => {
-      setNow(Date.now());
-      const { temp: t, sensorStatus: s } = latest.current;
-
-      // 1) Capteur muet (LWT) : journaliser les transitions.
-      if (s !== prevSensorRef.current) {
-        if (s === 'offline') pushAlert('danger', 'Capteur muet (statut offline)');
-        else if (s === 'online' && prevSensorRef.current === 'offline')
-          pushAlert('info', 'Capteur retabli (online)');
-        prevSensorRef.current = s;
-      }
-
-      // 2) Temperature hors plage AVEC temporisation.
-      if (t === null) return;
-      const inRange = t >= TEMP_MIN && t <= TEMP_MAX;
-
-      if (inRange) {
-        if (outOfRangeSinceRef.current !== null) {
-          outOfRangeSinceRef.current = null;
-          setOutOfRangeSince(null);
-        }
-        if (tempAlertActiveRef.current) {
-          tempAlertActiveRef.current = false;
-          setTempAlertActive(false);
-          pushAlert('info', `Retour en plage (${t.toFixed(1)} C)`);
-        }
-        return;
-      }
-
-      if (outOfRangeSinceRef.current === null) {
-        outOfRangeSinceRef.current = Date.now();
-        setOutOfRangeSince(outOfRangeSinceRef.current);
-      }
-      if (!tempAlertActiveRef.current && Date.now() - outOfRangeSinceRef.current >= ALERT_DELAY_MS) {
-        tempAlertActiveRef.current = true;
-        setTempAlertActive(true);
-        pushAlert('danger', `Temperature hors plage > ${fmtDuration(ALERT_DELAY_SEC)} (${t.toFixed(1)} C)`);
-      }
-    }, 1000);
+    const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // --- Valeurs derivees pour l'affichage ---
-  const hasTemp = temp !== null;
-  const inRangeNow = hasTemp && temp >= TEMP_MIN && temp <= TEMP_MAX;
-  const sensorOffline = sensorStatus === 'offline';
-  const alertActive = tempAlertActive || sensorOffline;
-  const watching = hasTemp && !inRangeNow && !tempAlertActive && outOfRangeSince !== null;
-  const elapsedSec = outOfRangeSince ? (now - outOfRangeSince) / 1000 : 0;
-  const remainingSec = Math.max(0, ALERT_DELAY_SEC - elapsedSec);
+  // Alerte temperature publiee par l'objet -> journal.
+  useEffect(() => {
+    const key = tempAlert ? `${tempAlert.active}-${tempAlert.reason}` : 'none';
+    if (key === prevTempKey.current) return;
+    const wasInit = prevTempKey.current === 'init';
+    prevTempKey.current = key;
+    if (tempAlert?.active) pushAlert('danger', tempAlertMessage(tempAlert));
+    else if (!wasInit && tempAlert) pushAlert('info', tempAlertMessage(tempAlert));
+  }, [tempAlert]);
 
-  return { alerts, tempAlertActive, alertActive, sensorOffline, watching, elapsedSec, remainingSec };
+  // Alerte porte publiee par l'objet -> journal.
+  useEffect(() => {
+    const key = doorAlert ? `${doorAlert.active}-${doorAlert.reason}` : 'none';
+    if (key === prevDoorKey.current) return;
+    const wasInit = prevDoorKey.current === 'init';
+    prevDoorKey.current = key;
+    if (doorAlert?.active) pushAlert('danger', doorAlertMessage(doorAlert));
+    else if (!wasInit && doorAlert) pushAlert('info', doorAlertMessage(doorAlert));
+  }, [doorAlert]);
+
+  // Transition de statut capteur (online/offline).
+  useEffect(() => {
+    if (sensorStatus === prevSensor.current) return;
+    const prev = prevSensor.current;
+    prevSensor.current = sensorStatus;
+    if (sensorStatus === 'offline') pushAlert('danger', 'Capteur muet (statut offline)');
+    else if (sensorStatus === 'online' && prev === 'offline') pushAlert('info', 'Capteur retabli (online)');
+  }, [sensorStatus]);
+
+  // --- Valeurs derivees ---
+  const sensorOffline = sensorStatus === 'offline';
+  const tempAlertActive = !!tempAlert?.active;
+  const doorAlertActive = !!doorAlert?.active;
+  const staleSec = lastSeen ? (now - lastSeen.getTime()) / 1000 : null;
+  const stale = !sensorOffline && staleSec !== null && staleSec > STALE_SEC;
+  const alertActive = tempAlertActive || doorAlertActive || sensorOffline;
+
+  // Journalise l'entree en "mesure perimee".
+  useEffect(() => {
+    if (stale && !prevStale.current) pushAlert('danger', 'Mesure perimee (aucune donnee recente)');
+    prevStale.current = stale;
+  }, [stale]);
+
+  return { alerts, alertActive, tempAlertActive, doorAlertActive, sensorOffline, stale, staleSec };
 }

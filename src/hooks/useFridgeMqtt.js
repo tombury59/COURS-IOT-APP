@@ -7,22 +7,31 @@ import {
   CLOUD_PASSWORD,
   CLOUD_USERNAME,
   HISTORY_SIZE,
+  TOPIC_ALERT_DOOR,
+  TOPIC_ALERT_TEMP,
+  TOPIC_DOOR,
   TOPIC_STATUS,
   TOPIC_TEMPERATURE,
   TOPIC_WILDCARD,
   USE_CLOUD,
 } from '../config/fridge';
+import { tsToDate } from '../utils/time';
 
-// Hook : encapsule TOUTE la logique MQTT et expose l'etat "brut" du frigo.
-// (L'equivalent d'un composable Vue : de la logique reactive reutilisable.)
+// Hook : encapsule TOUTE la logique MQTT et expose l'etat "brut" du frigo,
+// tel que decrit par le contrat. L'app CONSOMME ces topics (y compris les
+// alertes calculees par l'objet), elle ne recalcule pas les regles.
 export function useFridgeMqtt() {
   const [brokerStatus, setBrokerStatus] = useState('deconnecte'); // lien app <-> broker
   const [sensorStatus, setSensorStatus] = useState('inconnu'); // online / offline (LWT)
   const [temp, setTemp] = useState(null);
   const [hum, setHum] = useState(null);
-  const [lastSeen, setLastSeen] = useState(null);
-  const [errorMsg, setErrorMsg] = useState(null);
+  const [measureTs, setMeasureTs] = useState(null); // horodatage objet de la derniere mesure (Date|null)
+  const [lastSeen, setLastSeen] = useState(null); // heure de RECEPTION (pour "mesure perimee")
+  const [door, setDoor] = useState({ open: null, ts: null }); // frigo/1/door
+  const [tempAlert, setTempAlert] = useState(null); // frigo/1/alert/temperature {active,reason,temp,ts}
+  const [doorAlert, setDoorAlert] = useState(null); // frigo/1/alert/door
   const [history, setHistory] = useState([]); // points { value, at } pour la courbe
+  const [errorMsg, setErrorMsg] = useState(null);
   const clientRef = useRef(null);
 
   useEffect(() => {
@@ -44,6 +53,8 @@ export function useFridgeMqtt() {
     client.on('connect', () => {
       setBrokerStatus('connecte');
       setErrorMsg(null);
+      // Un seul abonnement wildcard : on recoit tous les topics du frigo,
+      // y compris les retenus (status, door, alert/*) des la connexion.
       client.subscribe(TOPIC_WILDCARD, { qos: 1 }, (err) => {
         if (err) setErrorMsg(`Echec abonnement : ${err.message}`);
       });
@@ -55,22 +66,38 @@ export function useFridgeMqtt() {
 
     client.on('message', (topic, payload) => {
       const text = payload.toString();
-      if (topic === TOPIC_STATUS) {
-        setSensorStatus(text); // "online" (retain) / "offline" (LWT)
-        return;
-      }
-      if (topic === TOPIC_TEMPERATURE) {
-        try {
+      try {
+        if (topic === TOPIC_STATUS) {
+          setSensorStatus(text); // texte brut: "online" / "offline"
+          return;
+        }
+        if (topic === TOPIC_TEMPERATURE) {
           const data = JSON.parse(text);
           if (typeof data.temp === 'number') {
             setTemp(data.temp);
-            setHistory((prev) => [...prev, { value: data.temp, at: new Date() }].slice(-HISTORY_SIZE));
+            const at = tsToDate(data.ts) || new Date();
+            setMeasureTs(tsToDate(data.ts));
+            setHistory((prev) => [...prev, { value: data.temp, at }].slice(-HISTORY_SIZE));
           }
           if (typeof data.hum === 'number') setHum(data.hum);
           setLastSeen(new Date());
-        } catch (e) {
-          setErrorMsg(`Payload temperature illisible : ${text}`);
+          return;
         }
+        if (topic === TOPIC_DOOR) {
+          const d = JSON.parse(text);
+          setDoor({ open: !!d.open, ts: tsToDate(d.ts) });
+          return;
+        }
+        if (topic === TOPIC_ALERT_TEMP) {
+          setTempAlert(JSON.parse(text)); // {active, reason, temp, ts}
+          return;
+        }
+        if (topic === TOPIC_ALERT_DOOR) {
+          setDoorAlert(JSON.parse(text));
+          return;
+        }
+      } catch (e) {
+        setErrorMsg(`Message illisible sur ${topic} : ${text}`);
       }
     });
 
@@ -80,5 +107,17 @@ export function useFridgeMqtt() {
     };
   }, []);
 
-  return { brokerStatus, sensorStatus, temp, hum, lastSeen, errorMsg, history };
+  return {
+    brokerStatus,
+    sensorStatus,
+    temp,
+    hum,
+    measureTs,
+    lastSeen,
+    door,
+    tempAlert,
+    doorAlert,
+    history,
+    errorMsg,
+  };
 }

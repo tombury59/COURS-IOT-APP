@@ -3,13 +3,12 @@ import { Banner } from '../components/Banner';
 import { StatusRow } from '../components/StatusRow';
 import TemperatureChart from '../components/TemperatureChart';
 import { STALE_SEC, TEMP_MAX, TEMP_MIN, TOPIC_WILDCARD, USE_CLOUD } from '../config/fridge';
-import { doorAlertMessage, tempAlertMessage } from '../utils/alerts';
 import { fmtDuration } from '../utils/time';
 
 // Ecran "tableau de bord" : purement presentatif, il recoit l'etat en props.
 export default function DashboardScreen({ mqtt, alerts, sync }) {
-  const { brokerStatus, sensorStatus, temp, hum, measureTs, lastSeen, door, tempAlert, doorAlert, errorMsg, history } = mqtt;
-  const { alertActive, sensorOffline, stale, staleSec } = alerts;
+  const { brokerStatus, sensorStatus, temp, hum, measureTs, lastSeen, door, errorMsg, history } = mqtt;
+  const { alertActive, tempAlertActive, tempAlertLabel, doorAlertActive, doorAlertLabel, sensorOffline, stale, staleSec, usingLocalTemp } = alerts;
   const hasTemp = temp !== null;
 
   const histoLabel = !sync?.enabled
@@ -42,8 +41,8 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
 
       {/* Bannieres : alertes publiees par l'objet + cas vus par l'app */}
       {sensorOffline && <Banner level="danger">ALERTE : capteur muet (statut offline)</Banner>}
-      {tempAlert?.active && <Banner level="danger">{`ALERTE : ${tempAlertMessage(tempAlert)}`}</Banner>}
-      {doorAlert?.active && <Banner level="danger">{`ALERTE : ${doorAlertMessage(doorAlert)}`}</Banner>}
+      {tempAlertActive && <Banner level="danger">{`ALERTE : ${tempAlertLabel}`}</Banner>}
+      {doorAlertActive && <Banner level="danger">{`ALERTE : ${doorAlertLabel}`}</Banner>}
       {!alertActive && stale && (
         <Banner level="watch">
           {`Mesure perimee : aucune donnee depuis ${fmtDuration(staleSec)} (seuil ${STALE_SEC}s)`}
@@ -54,6 +53,7 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
       <StatusRow label="Capteur" value={sensorStatus} />
       <StatusRow label="Porte" value={doorLabel} />
       <StatusRow label="Mode" value={USE_CLOUD ? 'EMQX Cloud' : 'broker public'} />
+      <StatusRow label="Alerte temp" value={usingLocalTemp ? 'locale (secours)' : 'objet'} />
       <StatusRow label="Historique" value={histoLabel} />
       <Text style={styles.topicInfo}>Topic : {TOPIC_WILDCARD}</Text>
 

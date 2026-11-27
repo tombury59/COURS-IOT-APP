@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Tabs } from './src/components/Tabs';
+import { useAlertNotifications } from './src/hooks/useAlertNotifications';
 import { useColdChainAlerts } from './src/hooks/useColdChainAlerts';
 import { useFridgeMqtt } from './src/hooks/useFridgeMqtt';
 import { useMeasureSync } from './src/hooks/useMeasureSync';
@@ -16,6 +17,7 @@ import HistoryScreen from './src/screens/HistoryScreen';
 export default function App() {
   const mqtt = useFridgeMqtt();
   const alerts = useColdChainAlerts({
+    temp: mqtt.temp,
     sensorStatus: mqtt.sensorStatus,
     tempAlert: mqtt.tempAlert,
     doorAlert: mqtt.doorAlert,
@@ -27,6 +29,9 @@ export default function App() {
     measureTs: mqtt.measureTs,
     lastSeen: mqtt.lastSeen,
   });
+  // Notifications systeme sur chaque nouvelle alerte "danger" du journal.
+  useAlertNotifications(alerts.alerts);
+
   const [view, setView] = useState('dashboard');
 
   const tabs = [

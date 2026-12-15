@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  arduino:
+    name: Arduino sketch (UNO R4 WiFi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # arduino_secrets.h is git-ignored: compile with the placeholder template.
+      - name: Use secrets template
+        run: cp arduino/frigo_v4/arduino_secrets.h.example arduino/frigo_v4/arduino_secrets.h
+      - uses: arduino/compile-sketches@v1
+        with:
+          fqbn: arduino:renesas_uno:unor4wifi
+          sketch-paths: |
+            - arduino/frigo_v4
+          platforms: |
+            - name: arduino:renesas_uno
+              version: 1.6.0
+          libraries: |
+            - name: PubSubClient
+              version: "2.8"
+            - name: DHT sensor library
+              version: 1.4.7
+            - name: Adafruit Unified Sensor
+              version: 1.2.0
+            - name: NTPClient
+              version: 3.2.1
+            - name: ArduinoGraphics
+              version: 1.1.5
+          enable-deltas-report: false
+
+  app:
+    name: Mobile app (Expo bundle)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Bundling the whole app catches import errors and syntax errors in every screen.
+      - name: Bundle Android
+        run: npx expo export --platform android --output-dir dist-ci
+        env:
+          CI: 1
+
+  backend:
+    name: Backend (backend-frigo)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Syntax check
+        run: node --check src/index.js
+      - name: Docker image build
+        run: docker build -t backend-frigo:ci .
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole git history, not only the last commit
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 // Design tokens: light, clinical, cold-chain theme.
 // Every text colour below reaches at least 4.5:1 contrast on white (WCAG AA).
 export const COLORS = {
@@ -51,3 +53,9 @@ export const TYPE = {
 
 // Minimum touch target (Apple HIG 44 pt, Material 48 dp).
 export const TOUCH_MIN = 48;
+
+// Inner spacing of every screen (status bar on top, side gutters).
+export const SCREEN_PADDING = {
+  paddingTop: Platform.OS === 'ios' ? 58 : 40,
+  paddingHorizontal: 20,
+};

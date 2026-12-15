@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Tabs } from './src/components/Tabs';
 import { useAlertNotifications } from './src/hooks/useAlertNotifications';
@@ -8,6 +8,7 @@ import { useFridgeMqtt } from './src/hooks/useFridgeMqtt';
 import AlertsScreen from './src/screens/AlertsScreen';
 import DashboardScreen from './src/screens/DashboardScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
+import SettingsScreen from './src/screens/SettingsScreen';
 import { COLORS } from './src/theme/tokens';
 
 // App.js is only the conductor:
@@ -49,6 +50,7 @@ export default function App() {
       badgeDanger: alerts.alertActive,
     },
     { key: 'history', label: 'Historique', icon: 'time-outline', activeIcon: 'time' },
+    { key: 'settings', label: 'Réglages', icon: 'settings-outline', activeIcon: 'settings' },
   ];
 
   return (
@@ -58,6 +60,7 @@ export default function App() {
         {view === 'dashboard' && <DashboardScreen mqtt={mqtt} alerts={alerts} />}
         {view === 'alerts' && <AlertsScreen alerts={alerts.alerts} />}
         {view === 'history' && <HistoryScreen />}
+        {view === 'settings' && <SettingsScreen mqtt={mqtt} alerts={alerts} />}
       </View>
       <Tabs tabs={tabs} value={view} onChange={setView} />
     </View>
@@ -66,9 +69,5 @@ export default function App() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: COLORS.bg },
-  screen: {
-    flex: 1,
-    paddingTop: Platform.OS === 'ios' ? 58 : 40,
-    paddingHorizontal: 20,
-  },
+  screen: { flex: 1 }, // each screen applies SCREEN_PADDING itself (the dashboard gradient is full-bleed)
 });

@@ -20,6 +20,8 @@ export const TOPIC_CONFIG = `${TOPIC_BASE}/config`; // prevu (app -> ESP32)
 export const TOPIC_CMD = `${TOPIC_BASE}/cmd`;
 // Reponse de l'objet a une commande d'acquittement {action, applied, ts}.
 export const TOPIC_ALERT_ACK = `${TOPIC_BASE}/alert/ack`;
+// Version du programme de l'objet et etat de sa derniere mise a jour OTA (retenu).
+export const TOPIC_INFO = `${TOPIC_BASE}/info`;
 
 // URL du broker en WebSocket securise (wss), port + chemin inclus.
 export const BROKER_URL = USE_CLOUD ? CLOUD_URL : 'wss://broker.hivemq.com:8884/mqtt';

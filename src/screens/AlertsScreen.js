@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { COLORS, RADII, SHADOW, TOUCH_MIN, TYPE } from '../theme/tokens';
+import { TAB_BAR_SPACE } from '../components/Tabs';
+import { COLORS, RADII, SCREEN_PADDING, SHADOW, TOUCH_MIN, TYPE } from '../theme/tokens';
 import { fmtTime } from '../utils/format';
 
 const FILTERS = [
@@ -17,7 +18,7 @@ export default function AlertsScreen({ alerts }) {
   const count = (key) => (key === 'all' ? alerts.length : alerts.filter((a) => a.level === key).length);
 
   return (
-    <View style={styles.flex1}>
+    <View style={[styles.flex1, SCREEN_PADDING]}>
       <Text style={styles.title} accessibilityRole="header">Alertes</Text>
       <Text style={styles.subtitle}>Depuis l’ouverture de l’application</Text>
 
@@ -89,7 +90,7 @@ const styles = StyleSheet.create({
   filterActive: { backgroundColor: COLORS.card, ...SHADOW },
   filterText: { ...TYPE.caption, fontWeight: '600', color: COLORS.inkSoft, textAlign: 'center' },
   filterTextActive: { color: COLORS.ink },
-  listCard: { flexGrow: 0, flexShrink: 1, backgroundColor: COLORS.card, borderRadius: RADII.lg, ...SHADOW, marginBottom: 12 },
+  listCard: { flexGrow: 0, flexShrink: 1, backgroundColor: COLORS.card, borderRadius: RADII.lg, ...SHADOW, marginBottom: TAB_BAR_SPACE },
   list: { paddingHorizontal: 16 },
   item: {
     flexDirection: 'row',

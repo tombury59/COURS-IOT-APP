@@ -2,10 +2,11 @@ import { useMemo } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Banner } from '../components/Banner';
 import { Card } from '../components/Card';
+import { TAB_BAR_SPACE } from '../components/Tabs';
 import TemperatureChart from '../components/TemperatureChart';
 import { TEMP_MAX, TEMP_MIN } from '../config/fridge';
 import { useRemoteHistory } from '../hooks/useRemoteHistory';
-import { COLORS, RADII, TOUCH_MIN, TYPE } from '../theme/tokens';
+import { COLORS, RADII, SCREEN_PADDING, TOUCH_MIN, TYPE } from '../theme/tokens';
 import { fmtDateTime, fmtTemp, spokenTemp } from '../utils/format';
 
 // History: measurements stored by the server (traceability).
@@ -97,7 +98,7 @@ export default function HistoryScreen() {
 
 const styles = StyleSheet.create({
   flex1: { flex: 1 },
-  content: { paddingBottom: 24 },
+  content: { ...SCREEN_PADDING, paddingBottom: TAB_BAR_SPACE },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
   title: { ...TYPE.title, fontSize: 28, color: COLORS.ink },
   subtitle: { ...TYPE.caption, color: COLORS.inkSoft, marginTop: 2 },

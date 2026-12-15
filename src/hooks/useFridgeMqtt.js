@@ -13,6 +13,7 @@ import {
   TOPIC_ALERT_TEMP,
   TOPIC_CMD,
   TOPIC_DOOR,
+  TOPIC_INFO,
   TOPIC_STATUS,
   TOPIC_TEMPERATURE,
   TOPIC_WILDCARD,
@@ -57,6 +58,7 @@ export function useFridgeMqtt() {
   const [errorMsg, setErrorMsg] = useState(null);
   // Commande "acquitter l'alarme" : etat de l'envoi. L'etat "acquitte" lui-meme
   // vient du champ `muted` des alertes retenues (tempAlert / doorAlert).
+  const [deviceInfo, setDeviceInfo] = useState(null); // frigo/1/info {fw, wifi_fw, ota, ts}
   const [cmdState, setCmdState] = useState('idle'); // idle | envoi | envoyee | erreur
   const [appState, setAppState] = useState(AppState.currentState); // active | background | inactive
   const clientRef = useRef(null);
@@ -163,6 +165,10 @@ export function useFridgeMqtt() {
         }
         if (topic === TOPIC_ALERT_DOOR) {
           setDoorAlert(JSON.parse(text)); // {active, reason, muted, temp, ts}
+          return;
+        }
+        if (topic === TOPIC_INFO) {
+          setDeviceInfo(JSON.parse(text));
           return;
         }
         if (topic === TOPIC_CMD) {
@@ -345,5 +351,6 @@ export function useFridgeMqtt() {
     cachedAt,
     latency,
     runLatencyTest,
+    deviceInfo,
   };
 }

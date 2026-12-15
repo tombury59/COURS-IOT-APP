@@ -1,25 +1,20 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Backdrop } from '../components/Backdrop';
 import { Banner } from '../components/Banner';
 import { Card } from '../components/Card';
-import { LatencyCard } from '../components/LatencyCard';
-import { StatusRow } from '../components/StatusRow';
+import { FridgeIllustration } from '../components/FridgeIllustration';
+import { Glass } from '../components/Glass';
+import { TAB_BAR_SPACE } from '../components/Tabs';
+import { Logo } from '../components/Logo';
 import TemperatureChart from '../components/TemperatureChart';
 import { TemperatureScale } from '../components/TemperatureScale';
 import { STALE_SEC, TEMP_MAX, TEMP_MIN } from '../config/fridge';
-import { COLORS, RADII, SHADOW, TOUCH_MIN, TYPE } from '../theme/tokens';
+import { COLORS, RADII, SCREEN_PADDING, SHADOW, TOUCH_MIN, TYPE } from '../theme/tokens';
 import { fmtDateTime, fmtTemp, fmtTime, spokenTemp } from '../utils/format';
+import { brokerLabel as toBrokerLabel } from '../utils/labels';
 import { fmtDuration } from '../utils/time';
 
-const BROKER_LABELS = {
-  connecte: 'Connecté',
-  'connexion...': 'Connexion…',
-  'reconnexion...': 'Reconnexion…',
-  deconnecte: 'Déconnecté',
-  'hors ligne': 'Hors ligne',
-  'en pause': 'En pause',
-};
 
 const TONES = {
   ok: { fg: COLORS.ok, bg: COLORS.okSoft },
@@ -32,26 +27,25 @@ const TONES = {
 function Tile({ icon, label, value, tone = 'neutral' }) {
   const t = TONES[tone];
   return (
-    <View style={styles.tile} accessible accessibilityLabel={`${label} : ${value}`}>
+    <Glass style={styles.tile} accessible accessibilityLabel={`${label} : ${value}`}>
       <View style={[styles.tileIcon, { backgroundColor: t.bg }]}>
-        <Ionicons name={icon} size={20} color={t.fg} />
+        <MaterialCommunityIcons name={icon} size={22} color={t.fg} />
       </View>
       <Text style={styles.tileLabel}>{label}</Text>
       <Text style={[styles.tileValue, tone !== 'neutral' && { color: t.fg }]}>{value}</Text>
-    </View>
+    </Glass>
   );
 }
 
 // Dashboard: presentation only, all state comes from props.
 export default function DashboardScreen({ mqtt, alerts }) {
-  const { brokerStatus, sensorStatus, temp, hum, measureTs, lastSeen, door, errorMsg, history } = mqtt;
-  const { alertActive, tempAlertActive, doorAlertActive, doorAlertLabel, sensorOffline, stale, staleSec, usingLocalTemp } = alerts;
-  const [showDetails, setShowDetails] = useState(false);
+  const { brokerStatus, temp, hum, measureTs, lastSeen, door, errorMsg, history } = mqtt;
+  const { alertActive, tempAlertActive, doorAlertActive, doorAlertLabel, sensorOffline, stale, staleSec } = alerts;
 
   const hasTemp = typeof temp === 'number';
   const inRange = hasTemp && temp >= TEMP_MIN && temp <= TEMP_MAX;
   const isBrokerLive = brokerStatus === 'connecte';
-  const brokerLabel = BROKER_LABELS[brokerStatus] || brokerStatus;
+  const brokerLabel = toBrokerLabel(brokerStatus);
 
   // ---- Main status: one sentence + one tone ----
   let status;
@@ -93,17 +87,17 @@ export default function DashboardScreen({ mqtt, alerts }) {
     : status.text;
 
   return (
+    <View style={styles.flex1}>
+    <Backdrop tone={status.tone} />
     <ScrollView style={styles.flex1} contentContainerStyle={styles.content}>
       {/* Header */}
       <View style={styles.header}>
-        <View style={styles.flex1}>
-          <Text style={styles.title} accessibilityRole="header">Frigo pharmacie</Text>
-          <Text style={styles.subtitle}>{`Plage autorisée ${TEMP_MIN} à ${TEMP_MAX} °C`}</Text>
-        </View>
-        <View style={styles.conn} accessible accessibilityLabel={`Connexion : ${brokerLabel}`}>
+        <Logo size={40} />
+        <Text style={[styles.title, styles.flex1]} accessibilityRole="header">GardeFroid</Text>
+        <Glass style={styles.conn} accessible accessibilityLabel={`Connexion : ${brokerLabel}`}>
           <View style={[styles.connDot, { backgroundColor: isBrokerLive ? COLORS.ok : COLORS.inkFaint }]} />
           <Text style={[styles.connText, { color: isBrokerLive ? COLORS.ok : COLORS.inkSoft }]}>{brokerLabel}</Text>
-        </View>
+        </Glass>
       </View>
 
       {/* Messages */}
@@ -114,25 +108,30 @@ export default function DashboardScreen({ mqtt, alerts }) {
       {errorMsg && <Banner level="info">{errorMsg}</Banner>}
 
       {/* Main card: status, reading, gauge */}
-      <Card big accessible accessibilityLabel={heroLabel}>
-        <View style={[styles.chip, { backgroundColor: tone.bg }]}>
-          <Ionicons name={status.icon} size={18} color={tone.fg} />
-          <Text style={[styles.chipText, { color: tone.fg }]}>{status.text}</Text>
+      <View style={styles.hero} accessible accessibilityLabel={heroLabel}>
+        <View style={styles.heroTop}>
+          <View style={styles.flex1}>
+            <Glass style={styles.chip}>
+              <Ionicons name={status.icon} size={18} color={tone.fg} />
+              <Text style={[styles.chipText, { color: tone.fg }]}>{status.text}</Text>
+            </Glass>
+            <View style={styles.readingRow}>
+              <Text style={styles.reading} numberOfLines={1} adjustsFontSizeToFit>
+                {hasTemp ? fmtTemp(temp) : '–'}
+              </Text>
+              <Text style={styles.unit}>°C</Text>
+            </View>
+            <Text style={styles.measuredAt}>{measuredAt}</Text>
+          </View>
+          <FridgeIllustration width={92} temp={temp} tone={tone.fg} doorOpen={door.open === true} />
         </View>
-        <View style={styles.readingRow}>
-          <Text style={styles.reading} numberOfLines={1} adjustsFontSizeToFit>
-            {hasTemp ? fmtTemp(temp) : '–'}
-          </Text>
-          <Text style={styles.unit}>°C</Text>
-        </View>
-        <Text style={styles.measuredAt}>{measuredAt}</Text>
         <TemperatureScale value={temp} min={TEMP_MIN} max={TEMP_MAX} tone={tone.fg} />
-      </Card>
+      </View>
 
       {/* Alarm acknowledgement */}
       {deviceAlarm &&
         (buzzerMuted ? (
-          <Card style={styles.mutedCard} accessible accessibilityLiveRegion="polite">
+          <Card glass style={styles.mutedCard} accessible accessibilityLiveRegion="polite">
             <View style={styles.mutedRow}>
               <Ionicons name="volume-mute" size={20} color={COLORS.inkSoft} />
               <Text style={styles.mutedText}>Alarme sonore coupée. L’alerte reste active jusqu’au retour à la normale.</Text>
@@ -159,64 +158,40 @@ export default function DashboardScreen({ mqtt, alerts }) {
       {/* Door + humidity */}
       <View style={styles.tiles}>
         <Tile
-          icon={door.open ? 'lock-open' : 'lock-closed'}
+          icon={door.open ? 'door-open' : 'door-closed'}
           label="Porte"
           value={door.open === null ? 'Inconnue' : door.open ? 'Ouverte' : 'Fermée'}
           tone={door.open ? 'danger' : door.open === false ? 'ok' : 'neutral'}
         />
-        <Tile icon="water" label="Humidité" value={typeof hum === 'number' ? `${Math.round(hum)} %` : '–'} />
+        <Tile icon="water-percent" label="Humidité" value={typeof hum === 'number' ? `${Math.round(hum)} %` : '–'} />
       </View>
 
       {/* Live curve */}
-      <Card>
+      <Card glass>
         <TemperatureChart points={history} min={TEMP_MIN} max={TEMP_MAX} title="Dernière heure" height={160} />
       </Card>
 
-      {/* Technical details, folded by default */}
-      <Card style={styles.detailsCard}>
-        <Pressable
-          onPress={() => setShowDetails((v) => !v)}
-          style={styles.disclosure}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: showDetails }}
-        >
-          <Text style={styles.disclosureText}>Détails techniques</Text>
-          <Ionicons name={showDetails ? 'chevron-up' : 'chevron-down'} size={20} color={COLORS.inkSoft} />
-        </Pressable>
-        {showDetails && (
-          <View>
-            <StatusRow label="Serveur MQTT" value={brokerLabel} tone={isBrokerLive ? 'ok' : 'warn'} />
-            <StatusRow
-              label="Capteur"
-              value={sensorStatus === 'online' ? 'En ligne' : sensorStatus === 'offline' ? 'Hors ligne' : 'Inconnu'}
-              tone={sensorStatus === 'online' ? 'ok' : sensorStatus === 'offline' ? 'danger' : undefined}
-            />
-            <StatusRow label="Données affichées" value={dataSource === 'direct' ? 'En direct' : dataSource === 'cache' ? 'Mémoire du téléphone' : 'Aucune'} />
-            <StatusRow label="Calcul des alertes" value={usingLocalTemp ? 'Application (secours)' : 'Frigo'} />
-            <StatusRow label="Historique" value="Enregistré par le serveur" isLast />
-            <LatencyCard latency={mqtt.latency} onRun={mqtt.runLatencyTest} disabled={!isBrokerLive} />
-          </View>
-        )}
-      </Card>
     </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   flex1: { flex: 1 },
-  content: { paddingBottom: 24 },
+  content: { ...SCREEN_PADDING, paddingBottom: TAB_BAR_SPACE },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
   title: { ...TYPE.title, fontSize: 28, color: COLORS.ink },
-  subtitle: { ...TYPE.caption, color: COLORS.inkSoft, marginTop: 2 },
-  conn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: COLORS.card, paddingHorizontal: 10, paddingVertical: 6, borderRadius: RADII.pill },
+  conn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 7, borderRadius: RADII.pill },
   connDot: { width: 8, height: 8, borderRadius: 4 },
   connText: { ...TYPE.caption, fontWeight: '600' },
 
-  chip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: RADII.pill },
+  hero: { paddingTop: 8, paddingBottom: 18 },
+  heroTop: { flexDirection: 'row', alignItems: 'flex-end', gap: 12 },
+  chip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: RADII.pill },
   chipText: { fontSize: 15, fontWeight: '700' },
   readingRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 10 },
-  reading: { fontSize: 72, fontWeight: '300', letterSpacing: -2, color: COLORS.ink, fontVariant: ['tabular-nums'], lineHeight: 80 },
-  unit: { fontSize: 24, fontWeight: '400', color: COLORS.inkSoft, marginTop: 12, marginLeft: 6 },
+  reading: { fontSize: 96, fontWeight: '200', letterSpacing: -4, color: COLORS.ink, fontVariant: ['tabular-nums'], lineHeight: 104 },
+  unit: { fontSize: 28, fontWeight: '300', color: COLORS.inkSoft, marginTop: 18, marginLeft: 4 },
   measuredAt: { ...TYPE.caption, color: COLORS.inkSoft, fontVariant: ['tabular-nums'] },
 
   ack: {
@@ -239,12 +214,9 @@ const styles = StyleSheet.create({
   mutedText: { ...TYPE.body, color: COLORS.inkSoft, flex: 1 },
 
   tiles: { flexDirection: 'row', gap: 12, marginBottom: 12 },
-  tile: { flex: 1, backgroundColor: COLORS.card, borderRadius: RADII.lg, padding: 16, ...SHADOW },
+  tile: { flex: 1, borderRadius: 24, padding: 16 },
   tileIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
   tileLabel: { ...TYPE.caption, color: COLORS.inkSoft },
   tileValue: { fontSize: 22, fontWeight: '600', color: COLORS.ink, marginTop: 2, fontVariant: ['tabular-nums'] },
 
-  detailsCard: { paddingVertical: 4 },
-  disclosure: { minHeight: TOUCH_MIN + 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  disclosureText: { ...TYPE.section, color: COLORS.ink },
 });

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Banner } from '../components/Banner';
 import { StatusRow } from '../components/StatusRow';
 import TemperatureChart from '../components/TemperatureChart';
@@ -90,6 +90,25 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
 
   const isBrokerLive = brokerStatus === 'connecte';
 
+  // Bouton "Couper l'alarme" : visible seulement pendant une alarme calculee par l'OBJET
+  // (pas le filet local de l'app : la carte, elle, ne sonnerait pas).
+  // "Acquittee" = chaque alarme active de l'objet porte muted:true (message retenu).
+  const { cmdState, ackAlarm, tempAlert, doorAlert } = mqtt;
+  const objTempAlarm = !!tempAlert?.active;
+  const objDoorAlarm = !!doorAlert?.active;
+  const deviceAlarm = objTempAlarm || objDoorAlarm;
+  const buzzerMuted =
+    deviceAlarm && (!objTempAlarm || tempAlert.muted === true) && (!objDoorAlarm || doorAlert.muted === true);
+  const ackBusy = cmdState === 'envoi' || cmdState === 'envoyee';
+  const ackDisabled = !isBrokerLive || ackBusy;
+  const ackLabel = !isBrokerLive
+    ? 'Broker déconnecté'
+    : cmdState === 'envoi'
+    ? 'Envoi…'
+    : cmdState === 'envoyee'
+    ? 'En attente du frigo…'
+    : "Couper l'alarme sonore";
+
   return (
     <ScrollView
       style={styles.flex1}
@@ -139,6 +158,36 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
       {sensorOffline && <Banner level="danger">ALERTE : capteur muet (statut offline)</Banner>}
       {tempAlertActive && <Banner level="danger">{`ALERTE : ${tempAlertLabel}`}</Banner>}
       {doorAlertActive && <Banner level="danger">{`ALERTE : ${doorAlertLabel}`}</Banner>}
+
+      {/* Commande : acquitter l'alarme (coupe le buzzer, l'alerte reste affichee) */}
+      {deviceAlarm &&
+        (buzzerMuted ? (
+          <View style={styles.ackDone}>
+            <Ionicons name="volume-mute" size={16} color={COLORS.textSecondary} />
+            <Text style={styles.ackDoneText}>
+              Alarme sonore coupée sur le frigo. L'alerte reste active jusqu'au retour à la normale.
+            </Text>
+          </View>
+        ) : (
+          <Pressable
+            onPress={ackAlarm}
+            disabled={ackDisabled}
+            accessibilityRole="button"
+            accessibilityLabel="Couper l'alarme sonore du frigo"
+            style={({ pressed }) => [
+              styles.ackButton,
+              ackDisabled && styles.ackButtonDisabled,
+              pressed && !ackDisabled && styles.ackButtonPressed,
+            ]}
+          >
+            {ackBusy ? (
+              <ActivityIndicator size="small" color={COLORS.text} />
+            ) : (
+              <Ionicons name="volume-mute-outline" size={18} color={COLORS.text} />
+            )}
+            <Text style={styles.ackButtonText}>{ackLabel}</Text>
+          </Pressable>
+        ))}
       {!alertActive && stale && (
         <Banner level="watch">
           {`Mesure périmée : aucune donnée depuis ${fmtDuration(staleSec)} (seuil ${STALE_SEC}s)`}
@@ -308,6 +357,32 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
 
 const styles = StyleSheet.create({
   flex1: { flex: 1 },
+  ackButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.danger,
+    borderRadius: RADII.cardSm,
+    paddingVertical: 13,
+    marginBottom: 12,
+  },
+  ackButtonPressed: { opacity: 0.8 },
+  ackButtonDisabled: { backgroundColor: COLORS.surfaceElevated },
+  ackButtonText: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
+  ackDone: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: RADII.cardSm,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    marginBottom: 12,
+  },
+  ackDoneText: { flex: 1, color: COLORS.textSecondary, fontSize: 12, lineHeight: 17 },
   content: { paddingBottom: 112 },
   header: {
     flexDirection: 'row',

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 // Build "dist" de mqtt v4 : utilise le WebSocket global de React Native,
 // sans les modules Node (stream, buffer...) qu'exigerait la v5.
 import mqtt from 'mqtt/dist/mqtt';
@@ -7,8 +7,10 @@ import {
   CLOUD_PASSWORD,
   CLOUD_USERNAME,
   HISTORY_SIZE,
+  TOPIC_ALERT_ACK,
   TOPIC_ALERT_DOOR,
   TOPIC_ALERT_TEMP,
+  TOPIC_CMD,
   TOPIC_DOOR,
   TOPIC_STATUS,
   TOPIC_TEMPERATURE,
@@ -16,6 +18,9 @@ import {
   USE_CLOUD,
 } from '../config/fridge';
 import { tsToDate } from '../utils/time';
+
+// Delai max d'attente de la reponse de l'objet a une commande.
+const ACK_TIMEOUT_MS = 8000;
 
 // Hook : encapsule TOUTE la logique MQTT et expose l'etat "brut" du frigo,
 // tel que decrit par le contrat. L'app CONSOMME ces topics (y compris les
@@ -32,7 +37,11 @@ export function useFridgeMqtt() {
   const [doorAlert, setDoorAlert] = useState(null); // frigo/1/alert/door
   const [history, setHistory] = useState([]); // points { value, at } pour la courbe
   const [errorMsg, setErrorMsg] = useState(null);
+  // Commande "acquitter l'alarme" : etat de l'envoi. L'etat "acquitte" lui-meme
+  // vient du champ `muted` des alertes retenues (tempAlert / doorAlert).
+  const [cmdState, setCmdState] = useState('idle'); // idle | envoi | envoyee | erreur
   const clientRef = useRef(null);
+  const ackTimerRef = useRef(null);
 
   useEffect(() => {
     const options = {
@@ -89,11 +98,17 @@ export function useFridgeMqtt() {
           return;
         }
         if (topic === TOPIC_ALERT_TEMP) {
-          setTempAlert(JSON.parse(text)); // {active, reason, temp, ts}
+          setTempAlert(JSON.parse(text)); // {active, reason, muted, temp, ts}
           return;
         }
         if (topic === TOPIC_ALERT_DOOR) {
-          setDoorAlert(JSON.parse(text));
+          setDoorAlert(JSON.parse(text)); // {active, reason, muted, temp, ts}
+          return;
+        }
+        if (topic === TOPIC_ALERT_ACK) {
+          // Reponse de l'objet {action, applied, ts} : la commande a ete traitee.
+          clearTimeout(ackTimerRef.current);
+          setCmdState('idle');
           return;
         }
       } catch (e) {
@@ -102,9 +117,38 @@ export function useFridgeMqtt() {
     });
 
     return () => {
+      clearTimeout(ackTimerRef.current);
       client.end(true);
       clientRef.current = null;
     };
+  }, []);
+
+  // Demande a l'objet de couper son buzzer. L'alerte, elle, reste active
+  // (pas d'effet de bord) : seul l'objet decide quand elle se termine.
+  // QoS 1 : le broker confirme la reception (PUBACK), la commande ne se perd pas en route.
+  const ackAlarm = useCallback(() => {
+    const client = clientRef.current;
+    if (!client || !client.connected) {
+      setCmdState('erreur');
+      setErrorMsg('Commande impossible : broker non connecte');
+      return;
+    }
+    setCmdState('envoi');
+    client.publish(TOPIC_CMD, JSON.stringify({ action: 'ack_alarm' }), { qos: 1 }, (err) => {
+      if (err) {
+        setCmdState('erreur');
+        setErrorMsg(`Echec envoi commande : ${err.message}`);
+      } else {
+        setCmdState('envoyee'); // recu par le broker ; on attend la reponse de l'objet (alert/ack)
+        // Sans reponse de l'objet (ex. carte hors ligne), on debloque le bouton.
+        // Le minuteur est annule des que la reponse alert/ack arrive.
+        clearTimeout(ackTimerRef.current);
+        ackTimerRef.current = setTimeout(() => {
+          setCmdState('erreur');
+          setErrorMsg('Pas de réponse du frigo à la commande (objet hors ligne ?)');
+        }, ACK_TIMEOUT_MS);
+      }
+    });
   }, []);
 
   return {
@@ -119,5 +163,7 @@ export function useFridgeMqtt() {
     doorAlert,
     history,
     errorMsg,
+    cmdState,
+    ackAlarm,
   };
 }

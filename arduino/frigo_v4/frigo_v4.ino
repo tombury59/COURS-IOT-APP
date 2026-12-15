@@ -33,6 +33,8 @@ const char* TOPIC_STATUS     = "frigo/1/status";
 const char* TOPIC_DOOR       = "frigo/1/door";
 const char* TOPIC_ALERT_TEMP = "frigo/1/alert/temperature";
 const char* TOPIC_ALERT_DOOR = "frigo/1/alert/door";
+const char* TOPIC_ALERT_ACK  = "frigo/1/alert/ack";   // réponse de la carte à une commande d'acquittement
+const char* TOPIC_CMD        = "frigo/1/cmd";         // commandes envoyées par l'app (ACL : app-frigo seulement)
 
 // ---------- Règles métier ----------
 // En vrai frigo de pharmacie : 2 à 8 °C. Dans une salle à ~20 °C, l'alarme sonnerait en permanence :
@@ -76,6 +78,16 @@ unsigned long lastDoorChange = 0;
 bool doorAlarm = false;
 
 bool buzzerOn = false;
+// Acquittement : coupe le buzzer d'une alarme EN COURS, sans toucher à l'alarme elle-même
+// (la grille LED et les messages MQTT continuent de signaler le problème).
+// Remis à false quand l'alarme correspondante se termine : la prochaine alarme sonnera.
+bool tempMuted = false;
+bool doorMuted = false;
+// Raison et heure de l'alarme en cours : réutilisées quand on republie l'alerte après un acquittement.
+const char* tempReason = "";
+const char* doorReason = "";
+unsigned long tempAlertTs = 0;
+unsigned long doorAlertTs = 0;
 String lastFrameKey = "";         // ce qui est affiché sur la grille (évite de redessiner pour rien)
 
 // Point d'exclamation pour la grille 8 x 12
@@ -105,15 +117,19 @@ void publishMsg(const char* topic, const String& payload, bool retained) {
   Serial.println(payload);
 }
 
-void publishAlert(const char* topic, bool active, const char* reason) {
+// muted : l'alarme a été acquittée (buzzer coupé). Le message est retenu : l'app retrouve
+// donc l'état "acquitté" même après un redémarrage ou un rechargement.
+void publishAlert(const char* topic, bool active, const char* reason, bool muted, unsigned long ts) {
   String p = "{\"active\":";
   p += active ? "true" : "false";
   p += ",\"reason\":\"";
   p += reason;
-  p += "\",\"temp\":";
+  p += "\",\"muted\":";
+  p += muted ? "true" : "false";
+  p += ",\"temp\":";
   p += isnan(lastTemp) ? String("null") : String(lastTemp, 1);
   p += ",\"ts\":";
-  p += String(nowEpoch());
+  p += String(ts);
   p += "}";
   publishMsg(topic, p, true);   // retenu : l'app connaît l'état dès qu'elle se connecte
 }
@@ -145,21 +161,67 @@ void tryConnectWifi() {
   }
 }
 
+// Réception d'une commande sur frigo/1/cmd. Format attendu : {"action":"ack_alarm"}
+// Toute autre commande est ignorée (journalisée, aucun effet).
+void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+  // PubSubClient réutilise son buffer interne pour publier : on copie le message AVANT de publier.
+  char msg[128];
+  unsigned int n = min(length, (unsigned int)(sizeof(msg) - 1));
+  memcpy(msg, payload, n);
+  msg[n] = '\0';
+
+  Serial.print("<- ");
+  Serial.print(topic);
+  Serial.print(" ");
+  Serial.println(msg);
+
+  if (strcmp(topic, TOPIC_CMD) != 0) return;
+
+  if (strstr(msg, "\"ack_alarm\"") != NULL) {
+    bool applied = tempAlarm || doorAlarm;   // rien à acquitter si aucune alarme en cours
+    // On republie chaque alerte nouvellement acquittée avec muted:true (même raison, même heure).
+    if (tempAlarm && !tempMuted) {
+      tempMuted = true;
+      publishAlert(TOPIC_ALERT_TEMP, true, tempReason, true, tempAlertTs);
+    }
+    if (doorAlarm && !doorMuted) {
+      doorMuted = true;
+      publishAlert(TOPIC_ALERT_DOOR, true, doorReason, true, doorAlertTs);
+    }
+    Serial.println(applied ? "   acquittement : buzzer coupé (l'alarme reste affichée)"
+                           : "   acquittement ignoré : aucune alarme en cours");
+    String p = "{\"action\":\"ack_alarm\",\"applied\":";
+    p += applied ? "true" : "false";
+    p += ",\"ts\":";
+    p += String(nowEpoch());
+    p += "}";
+    publishMsg(TOPIC_ALERT_ACK, p, false);
+  } else {
+    Serial.println("   commande inconnue : ignorée");
+  }
+}
+
 void tryConnectMqtt() {
   if (mqtt.connected() || WiFi.status() != WL_CONNECTED) return;
   if (lastMqttAttempt != 0 && millis() - lastMqttAttempt < 5000) return;
   lastMqttAttempt = millis();
 
   String clientId = "uno-frigo1-" + String(random(0xffff), HEX);
-  IPAddress brokerIp;
-  WiFi.hostByName(MQTT_HOST, brokerIp);
-  Serial.print("[IP du broker vue par la carte : "); Serial.print(brokerIp); Serial.println("]"); 
   Serial.print("Connexion MQTT...");
   // LWT : si la carte disparaît, le broker publie "offline" à sa place
   if (mqtt.connect(clientId.c_str(), MQTT_USER, SECRET_MQTT_PASS, TOPIC_STATUS, 1, true, "offline")) {
     Serial.println(" OK");
     mqtt.publish(TOPIC_STATUS, "online", true);
+    // Session "propre" (clean session) : le broker oublie nos abonnements à chaque déconnexion,
+    // il faut donc se réabonner à CHAQUE connexion. QoS 1 : une commande ne doit pas se perdre.
+    mqtt.subscribe(TOPIC_CMD, 1);
     publishDoor();
+    // Resynchronise les alertes retenues sur l'état RÉEL de la carte : après un redémarrage
+    // pendant une alarme, le broker garderait sinon un "active:true" périmé.
+    if (tempAlarm) publishAlert(TOPIC_ALERT_TEMP, true, tempReason, tempMuted, tempAlertTs);
+    else           publishAlert(TOPIC_ALERT_TEMP, false, "back_in_range", false, nowEpoch());
+    if (doorAlarm) publishAlert(TOPIC_ALERT_DOOR, true, doorReason, doorMuted, doorAlertTs);
+    else           publishAlert(TOPIC_ALERT_DOOR, false, "door_closed", false, nowEpoch());
   } else {
     Serial.print(" échec, code ");
     Serial.println(mqtt.state());
@@ -175,12 +237,15 @@ void handleDoor() {
     publishDoor();
     if (!open && doorAlarm) {
       doorAlarm = false;
-      publishAlert(TOPIC_ALERT_DOOR, false, "door_closed");
+      doorMuted = false;
+      publishAlert(TOPIC_ALERT_DOOR, false, "door_closed", false, nowEpoch());
     }
   }
   if (doorOpen && !doorAlarm && millis() - doorOpenSince > DOOR_ALERT_DELAY_MS) {
     doorAlarm = true;
-    publishAlert(TOPIC_ALERT_DOOR, true, "door_open_too_long");
+    doorReason = "door_open_too_long";
+    doorAlertTs = nowEpoch();
+    publishAlert(TOPIC_ALERT_DOOR, true, doorReason, false, doorAlertTs);
   }
 }
 
@@ -205,13 +270,16 @@ void handleMeasure() {
     tempOutSince = 0;
     if (tempAlarm) {
       tempAlarm = false;
-      publishAlert(TOPIC_ALERT_TEMP, false, "back_in_range");
+      tempMuted = false;
+      publishAlert(TOPIC_ALERT_TEMP, false, "back_in_range", false, nowEpoch());
     }
   } else {
     if (tempOutSince == 0) tempOutSince = millis();
     if (!tempAlarm && millis() - tempOutSince > TEMP_ALERT_DELAY_MS) {
       tempAlarm = true;
-      publishAlert(TOPIC_ALERT_TEMP, true, t > TEMP_MAX ? "too_hot" : "too_cold");
+      tempReason = t > TEMP_MAX ? "too_hot" : "too_cold";
+      tempAlertTs = nowEpoch();
+      publishAlert(TOPIC_ALERT_TEMP, true, tempReason, false, tempAlertTs);
     }
   }
 }
@@ -245,7 +313,9 @@ void handleOutputs() {
   if (alarm) {
     bool on = (millis() / 250) % 2 == 0;
     key = on ? "!" : "off";
-    setBuzzer((millis() / 500) % 2 == 0);
+    // Le buzzer ne sonne que pour une alarme non acquittée ; la grille, elle, clignote toujours.
+    bool audible = (tempAlarm && !tempMuted) || (doorAlarm && !doorMuted);
+    setBuzzer(audible && (millis() / 500) % 2 == 0);
   } else if (pending) {
     bool on = (millis() / 500) % 2 == 0;
     key = on ? tempText : "off";
@@ -280,6 +350,7 @@ void setup() {
   Serial.println(WiFi.firmwareVersion());
 
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  mqtt.setCallback(onMqttMessage);
   tryConnectWifi();
 }
 

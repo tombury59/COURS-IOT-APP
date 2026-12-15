@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Tabs } from './src/components/Tabs';
 import { useAlertNotifications } from './src/hooks/useAlertNotifications';
@@ -9,6 +9,7 @@ import { useMeasureSync } from './src/hooks/useMeasureSync';
 import AlertsScreen from './src/screens/AlertsScreen';
 import DashboardScreen from './src/screens/DashboardScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
+import { COLORS } from './src/theme/tokens';
 
 // App.js n'est qu'un "chef d'orchestre" :
 //  - useFridgeMqtt      : donnees brutes du contrat (mesure, porte, alertes objet, status)
@@ -35,9 +36,26 @@ export default function App() {
   const [view, setView] = useState('dashboard');
 
   const tabs = [
-    { key: 'dashboard', label: 'Tableau de bord' },
-    { key: 'alerts', label: `Alertes${alerts.alerts.length ? ` (${alerts.alerts.length})` : ''}` },
-    { key: 'history', label: 'Historique' },
+    {
+      key: 'dashboard',
+      label: 'Tableau',
+      icon: 'thermometer-outline',
+      activeIcon: 'thermometer',
+    },
+    {
+      key: 'alerts',
+      label: 'Alertes',
+      icon: 'notifications-outline',
+      activeIcon: 'notifications',
+      badge: alerts.alerts.length,
+      badgeDanger: alerts.alertActive,
+    },
+    {
+      key: 'history',
+      label: 'Historique',
+      icon: 'time-outline',
+      activeIcon: 'time',
+    },
   ];
 
   const containerStyle = [
@@ -48,17 +66,31 @@ export default function App() {
 
   return (
     <View style={containerStyle}>
-      <StatusBar style={alerts.alertActive ? 'light' : 'auto'} />
+      <StatusBar style="light" />
+      <View style={styles.screenWrap}>
+        {view === 'dashboard' && <DashboardScreen mqtt={mqtt} alerts={alerts} sync={sync} />}
+        {view === 'alerts' && <AlertsScreen alerts={alerts.alerts} />}
+        {view === 'history' && <HistoryScreen />}
+      </View>
       <Tabs tabs={tabs} value={view} onChange={setView} />
-      {view === 'dashboard' && <DashboardScreen mqtt={mqtt} alerts={alerts} sync={sync} />}
-      {view === 'alerts' && <AlertsScreen alerts={alerts.alerts} />}
-      {view === 'history' && <HistoryScreen />}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f2f4f7', paddingTop: 56, paddingHorizontal: 20, paddingBottom: 20 },
-  containerAlert: { backgroundColor: '#c0392b' },
-  containerWatch: { backgroundColor: '#b9770e' },
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+    paddingTop: Platform.OS === 'ios' ? 58 : 44,
+    paddingHorizontal: 18,
+  },
+  containerAlert: {
+    backgroundColor: COLORS.bgAlert,
+  },
+  containerWatch: {
+    backgroundColor: COLORS.bgWatch,
+  },
+  screenWrap: {
+    flex: 1,
+  },
 });

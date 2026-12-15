@@ -1,13 +1,11 @@
-import { Ionicons } from '@expo/vector-icons';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { COLORS, RADII } from '../theme/tokens';
+import { COLORS, RADII, TOUCH_MIN, TYPE } from '../theme/tokens';
 
-// Carte de diagnostic : lance la mesure de latence et affiche les resultats.
-// "App ↔ broker" = echo de notre propre ping ; "Chaîne complète" = pong renvoye par l'objet.
+// Latency diagnostic: runs the ping test and shows the results.
+// "App ↔ serveur" = echo of our own ping; "Aller-retour frigo" = pong sent back by the device.
 export function LatencyCard({ latency, onRun, disabled }) {
   const { running, progress, total, results } = latency;
-  const fmt = (v) => (v === null || v === undefined ? '—' : `${v} ms`);
-
+  const ms = (v) => (v === null || v === undefined ? '–' : `${v} ms`);
   const rows = results
     ? [
         { label: 'QoS 0', data: results.qos0 },
@@ -16,85 +14,65 @@ export function LatencyCard({ latency, onRun, disabled }) {
     : [];
 
   return (
-    <View style={styles.card}>
-      <View style={styles.headerRow}>
-        <Ionicons name="speedometer-outline" size={16} color={COLORS.primary} />
-        <Text style={styles.title}>Latence temps réel</Text>
-      </View>
+    <View style={styles.wrap}>
+      <Text style={styles.title}>Temps de réponse</Text>
+      <Text style={styles.help}>
+        Envoie 40 pings au frigo et mesure l'aller-retour avec l'horloge du téléphone.
+      </Text>
 
       <Pressable
         onPress={onRun}
         disabled={disabled || running}
         accessibilityRole="button"
-        accessibilityLabel="Mesurer la latence entre l'application, le broker et le frigo"
-        style={({ pressed }) => [
-          styles.button,
-          (disabled || running) && styles.buttonDisabled,
-          pressed && styles.buttonPressed,
-        ]}
+        accessibilityState={{ disabled: disabled || running, busy: running }}
+        accessibilityHint="Dure environ 15 secondes"
+        style={({ pressed }) => [styles.button, (disabled || running) && styles.buttonDisabled, pressed && styles.pressed]}
       >
-        {running && <ActivityIndicator size="small" color={COLORS.text} />}
-        <Text style={styles.buttonText}>
-          {running ? `Ping ${progress}/${total}…` : `Mesurer (${total || 40} pings)`}
-        </Text>
+        {running && <ActivityIndicator size="small" color={COLORS.accent} />}
+        <Text style={styles.buttonText}>{running ? `Ping ${progress} sur ${total}…` : 'Mesurer le temps de réponse'}</Text>
       </Pressable>
 
-      {rows.length > 0 && (
-        <View style={styles.table}>
-          <View style={styles.tr}>
-            <Text style={[styles.th, styles.colLabel]} />
-            <Text style={styles.th}>App↔broker{'\n'}médiane</Text>
-            <Text style={styles.th}>Chaîne{'\n'}médiane</Text>
-            <Text style={styles.th}>Chaîne{'\n'}p95</Text>
-            <Text style={styles.th}>Perdus</Text>
+      {rows.map(({ label, data }) => (
+        <View
+          key={label}
+          style={styles.result}
+          accessible
+          accessibilityLabel={`${label} : aller-retour frigo ${ms(data.full.median)} en médiane, application vers serveur ${ms(data.broker.median)}, ${data.full.lost} perdus sur ${data.full.count}`}
+        >
+          <Text style={styles.resultLabel}>{label}</Text>
+          <View style={styles.resultValues}>
+            <Text style={styles.resultMain}>{ms(data.full.median)}</Text>
+            <Text style={styles.resultSub}>
+              {`aller-retour frigo, serveur seul ${ms(data.broker.median)}, ${data.full.lost} perdu${data.full.lost > 1 ? 's' : ''}`}
+            </Text>
           </View>
-          {rows.map(({ label, data }) => (
-            <View key={label} style={styles.tr}>
-              <Text style={[styles.td, styles.colLabel]}>{label}</Text>
-              <Text style={styles.td}>{fmt(data.broker.median)}</Text>
-              <Text style={styles.td}>{fmt(data.full.median)}</Text>
-              <Text style={styles.td}>{fmt(data.full.p95)}</Text>
-              <Text style={styles.td}>{`${data.full.lost}/${data.full.count}`}</Text>
-            </View>
-          ))}
-          <Text style={styles.note}>
-            Mesuré le {results.at.toLocaleString()} • aller-retour, horloge du téléphone
-          </Text>
         </View>
-      )}
+      ))}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: COLORS.surface,
-    borderColor: COLORS.border,
-    borderWidth: 1,
-    borderRadius: RADII.card,
-    padding: 16,
-    marginTop: 14,
-  },
-  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
-  title: { color: COLORS.text, fontSize: 15, fontWeight: '700' },
+  wrap: { paddingVertical: 16 },
+  title: { ...TYPE.body, fontWeight: '600', color: COLORS.ink },
+  help: { ...TYPE.caption, color: COLORS.inkSoft, marginTop: 2, marginBottom: 12 },
   button: {
+    minHeight: TOUCH_MIN,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: COLORS.primarySoft,
-    borderColor: COLORS.primaryBorder,
+    borderRadius: RADII.sm,
     borderWidth: 1,
-    borderRadius: RADII.cardSm,
-    paddingVertical: 11,
+    borderColor: COLORS.accent,
+    paddingHorizontal: 16,
   },
-  buttonPressed: { opacity: 0.8 },
-  buttonDisabled: { opacity: 0.5 },
-  buttonText: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
-  table: { marginTop: 12 },
-  tr: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
-  th: { flex: 1, color: COLORS.textMuted, fontSize: 10, textAlign: 'center' },
-  td: { flex: 1, color: COLORS.text, fontSize: 12, fontWeight: '600', textAlign: 'center' },
-  colLabel: { flex: 0.8, textAlign: 'left' },
-  note: { color: COLORS.textMuted, fontSize: 10, marginTop: 8 },
+  buttonDisabled: { borderColor: COLORS.lineStrong },
+  pressed: { backgroundColor: COLORS.accentSoft },
+  buttonText: { ...TYPE.body, fontWeight: '600', color: COLORS.accent },
+  result: { flexDirection: 'row', gap: 16, paddingTop: 14 },
+  resultLabel: { ...TYPE.caption, color: COLORS.inkSoft, width: 44, paddingTop: 3 },
+  resultValues: { flex: 1 },
+  resultMain: { fontSize: 20, fontWeight: '600', color: COLORS.ink, fontVariant: ['tabular-nums'] },
+  resultSub: { ...TYPE.caption, color: COLORS.inkSoft },
 });

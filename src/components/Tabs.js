@@ -1,123 +1,77 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { COLORS, RADII } from '../theme/tokens';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { COLORS, TOUCH_MIN } from '../theme/tokens';
 
-// Barre de navigation flottante en bas d'ecran.
+// Flat bottom tab bar.
 // - tabs   : [{ key, label, icon, activeIcon, badge, badgeDanger }]
-// - value  : cle de l'onglet actif
+// - value  : active tab key
 // - onChange(key)
 export function Tabs({ tabs, value, onChange }) {
   return (
-    <View style={styles.dockWrap} pointerEvents="box-none">
-      <View style={styles.dock}>
-        {tabs.map((t) => {
-          const active = t.key === value;
-          const iconName = active ? t.activeIcon || t.icon : t.icon;
-          const activeTint = t.badgeDanger ? COLORS.danger : COLORS.primary;
-
-          return (
-            <TouchableOpacity
-              key={t.key}
-              activeOpacity={0.78}
-              style={[styles.tab, active && styles.tabActive]}
-              onPress={() => onChange(t.key)}
-            >
-              <View style={styles.iconWrap}>
-                {iconName && (
-                  <Ionicons
-                    name={iconName}
-                    size={20}
-                    color={active ? activeTint : COLORS.textMuted}
-                  />
-                )}
-                {!!t.badge && (
-                  <View style={[styles.badge, t.badgeDanger && styles.badgeDanger]}>
-                    <Text style={styles.badgeText}>{t.badge > 99 ? '99+' : t.badge}</Text>
-                  </View>
-                )}
-              </View>
-              <Text
-                numberOfLines={1}
-                style={[styles.tabText, active && { color: COLORS.text, fontWeight: '700' }]}
-              >
-                {t.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+    <View style={styles.bar} accessibilityRole="tablist">
+      {tabs.map((t) => {
+        const active = t.key === value;
+        const color = active ? COLORS.accent : COLORS.inkSoft;
+        const badgeText = t.badge > 99 ? '99+' : String(t.badge || '');
+        return (
+          <Pressable
+            key={t.key}
+            onPress={() => onChange(t.key)}
+            style={styles.tab}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            accessibilityLabel={t.badge ? `${t.label}, ${t.badge} ${t.badgeDanger ? 'dont une alerte active' : 'événements'}` : t.label}
+          >
+            <View>
+              <Ionicons name={active ? t.activeIcon || t.icon : t.icon} size={24} color={color} />
+              {!!t.badge && (
+                <View style={[styles.badge, t.badgeDanger && styles.badgeDanger]}>
+                  <Text style={styles.badgeText}>{badgeText}</Text>
+                </View>
+              )}
+            </View>
+            <Text style={[styles.label, { color }, active && styles.labelActive]} numberOfLines={1}>
+              {t.label}
+            </Text>
+            <View style={[styles.indicator, active && { backgroundColor: COLORS.accent }]} />
+          </Pressable>
+        );
+      })}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  dockWrap: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: Platform.OS === 'ios' ? 24 : 16,
-    alignItems: 'center',
-  },
-  dock: {
+  bar: {
     flexDirection: 'row',
-    width: '100%',
-    backgroundColor: 'rgba(15, 23, 42, 0.96)',
-    borderRadius: 24,
-    padding: 6,
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.45,
-    shadowRadius: 20,
-    elevation: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: COLORS.lineStrong,
+    backgroundColor: COLORS.card,
+    paddingBottom: Platform.OS === 'ios' ? 22 : 6,
   },
   tab: {
     flex: 1,
-    paddingVertical: 9,
-    paddingHorizontal: 6,
-    borderRadius: 18,
+    minHeight: TOUCH_MIN + 8,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
+    paddingTop: 8,
+    gap: 2,
   },
-  tabActive: {
-    backgroundColor: COLORS.surfaceElevated,
-    borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.18)',
-  },
-  iconWrap: {
-    position: 'relative',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  label: { fontSize: 12, fontWeight: '500' },
+  labelActive: { fontWeight: '700' },
+  indicator: { marginTop: 4, width: 20, height: 2, borderRadius: 1, backgroundColor: 'transparent' },
   badge: {
     position: 'absolute',
-    top: -5,
-    right: -13,
-    minWidth: 17,
-    height: 17,
+    top: -4,
+    right: -12,
+    minWidth: 18,
+    height: 18,
     paddingHorizontal: 4,
-    borderRadius: RADII.pill,
-    backgroundColor: COLORS.primary,
+    borderRadius: 9,
+    backgroundColor: COLORS.inkSoft,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: COLORS.surface,
   },
-  badgeDanger: {
-    backgroundColor: COLORS.danger,
-  },
-  badgeText: {
-    color: '#FFFFFF',
-    fontSize: 9.5,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  tabText: {
-    fontSize: 11.5,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-    letterSpacing: 0.1,
-  },
+  badgeDanger: { backgroundColor: COLORS.danger },
+  badgeText: { color: COLORS.onColor, fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });

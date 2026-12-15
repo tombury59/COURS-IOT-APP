@@ -1,136 +1,79 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { COLORS, RADII } from '../theme/tokens';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { COLORS, RADII, SHADOW, TOUCH_MIN, TYPE } from '../theme/tokens';
+import { fmtTime } from '../utils/format';
 
-// Ecran "journal des alertes".
+const FILTERS = [
+  { key: 'all', label: 'Tout' },
+  { key: 'danger', label: 'Incidents' },
+  { key: 'info', label: 'Rétablis' },
+];
+
+// Alert log for the current session.
 export default function AlertsScreen({ alerts }) {
-  const [filter, setFilter] = useState('all'); // 'all' | 'danger' | 'info'
-
-  const dangerCount = useMemo(
-    () => alerts.filter((a) => a.level === 'danger').length,
-    [alerts]
-  );
-
-  const visibleAlerts = useMemo(() => {
-    if (filter === 'all') return alerts;
-    return alerts.filter((a) => a.level === filter);
-  }, [alerts, filter]);
+  const [filter, setFilter] = useState('all');
+  const visible = useMemo(() => (filter === 'all' ? alerts : alerts.filter((a) => a.level === filter)), [alerts, filter]);
+  const count = (key) => (key === 'all' ? alerts.length : alerts.filter((a) => a.level === key).length);
 
   return (
     <View style={styles.flex1}>
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.title}>Alertes</Text>
-          <Text style={styles.subtitle}>Journal des incidents (session en cours)</Text>
-        </View>
-        <View
-          style={[
-            styles.counterBadge,
-            dangerCount > 0 && {
-              backgroundColor: COLORS.dangerSoft,
-              borderColor: COLORS.dangerBorder,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.counterText,
-              dangerCount > 0 && { color: COLORS.dangerText },
-            ]}
-          >
-            {alerts.length}
-          </Text>
-        </View>
-      </View>
+      <Text style={styles.title} accessibilityRole="header">Alertes</Text>
+      <Text style={styles.subtitle}>Depuis l’ouverture de l’application</Text>
 
       {alerts.length > 0 && (
-        <View style={styles.filterBar}>
-          {[
-            { key: 'all', label: `Toutes (${alerts.length})` },
-            { key: 'danger', label: `Critiques (${dangerCount})` },
-            { key: 'info', label: `Infos (${alerts.length - dangerCount})` },
-          ].map((f) => {
+        <View style={styles.filters} accessibilityRole="tablist">
+          {FILTERS.map((f) => {
             const active = filter === f.key;
             return (
-              <TouchableOpacity
+              <Pressable
                 key={f.key}
-                activeOpacity={0.8}
-                style={[styles.filterPill, active && styles.filterPillActive]}
                 onPress={() => setFilter(f.key)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${f.label}, ${count(f.key)}`}
+                style={[styles.filter, active && styles.filterActive]}
               >
                 <Text style={[styles.filterText, active && styles.filterTextActive]}>
-                  {f.label}
+                  {`${f.label} ${count(f.key)}`}
                 </Text>
-              </TouchableOpacity>
+              </Pressable>
             );
           })}
         </View>
       )}
 
       {alerts.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <View style={styles.emptyGlowRing}>
-            <View style={styles.emptyIconWrap}>
-              <Ionicons name="shield-checkmark-outline" size={34} color={COLORS.success} />
-            </View>
-          </View>
-          <Text style={styles.emptyTitle}>Chaîne du froid conforme</Text>
-          <Text style={styles.empty}>
-            Aucun incident ni dépassement thermique détecté sur cette session.
-          </Text>
-        </View>
-      ) : visibleAlerts.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>Aucun événement dans ce filtre</Text>
-          <Text style={styles.empty}>Sélectionnez « Toutes » pour afficher le journal complet.</Text>
+        <View style={styles.empty}>
+          <Ionicons name="checkmark-circle-outline" size={32} color={COLORS.ok} />
+          <Text style={styles.emptyTitle}>Aucun incident</Text>
+          <Text style={styles.emptyText}>Les dépassements de température, porte ouverte et pertes de connexion s’afficheront ici.</Text>
         </View>
       ) : (
-        <ScrollView
-          style={styles.flex1}
+        <FlatList
+          data={visible}
+          keyExtractor={(a) => a.id}
+          style={styles.listCard}
           contentContainerStyle={styles.list}
-          showsVerticalScrollIndicator={false}
-        >
-          {visibleAlerts.map((a) => {
-            const isDanger = a.level === 'danger';
-            const accentColor = isDanger ? COLORS.danger : COLORS.success;
-
+          ListEmptyComponent={<Text style={styles.emptyText}>Rien dans ce filtre.</Text>}
+          renderItem={({ item: a }) => {
+            const danger = a.level === 'danger';
+            const color = danger ? COLORS.danger : COLORS.ok;
             return (
-              <View key={a.id} style={[styles.item, { borderLeftColor: accentColor }]}>
-                <View style={[styles.iconBadge, { backgroundColor: `${accentColor}1F` }]}>
-                  <Ionicons
-                    name={isDanger ? 'warning-outline' : 'checkmark-circle-outline'}
-                    size={19}
-                    color={accentColor}
-                  />
-                </View>
+              <View
+                style={styles.item}
+                accessible
+                accessibilityLabel={`${danger ? 'Incident' : 'Retour à la normale'} à ${fmtTime(a.at, true)} : ${a.message}`}
+              >
+                <Ionicons name={danger ? 'warning-outline' : 'checkmark-circle-outline'} size={20} color={color} style={styles.itemIcon} />
                 <View style={styles.flex1}>
-                  <View style={styles.itemTop}>
-                    <View
-                      style={[
-                        styles.severityPill,
-                        { backgroundColor: isDanger ? COLORS.dangerSoft : COLORS.successSoft },
-                      ]}
-                    >
-                      <Text style={[styles.severityText, { color: accentColor }]}>
-                        {isDanger ? 'INCIDENT' : 'RÉTABLI'}
-                      </Text>
-                    </View>
-                    <Text style={styles.time}>
-                      {a.at.toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit',
-                      })}
-                    </Text>
-                  </View>
                   <Text style={styles.message}>{a.message}</Text>
-                  <Text style={styles.date}>{a.at.toLocaleDateString()}</Text>
+                  <Text style={styles.time}>{fmtTime(a.at, true)}</Text>
                 </View>
               </View>
             );
-          })}
-        </ScrollView>
+          }}
+        />
       )}
     </View>
   );
@@ -138,156 +81,28 @@ export default function AlertsScreen({ alerts }) {
 
 const styles = StyleSheet.create({
   flex1: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: COLORS.text,
-    letterSpacing: -0.4,
-  },
-  subtitle: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-  },
-  counterBadge: {
-    backgroundColor: COLORS.surfaceElevated,
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    paddingHorizontal: 13,
-    paddingVertical: 6,
-    borderRadius: RADII.pill,
-  },
-  counterText: {
-    color: COLORS.text,
-    fontSize: 13,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  filterBar: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
-  },
-  filterPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: RADII.pill,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  filterPillActive: {
-    backgroundColor: COLORS.primarySoft,
-    borderColor: COLORS.primaryBorder,
-  },
-  filterText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  filterTextActive: {
-    color: COLORS.primary,
-    fontWeight: '700',
-  },
-  emptyCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: RADII.card,
-    paddingVertical: 46,
-    paddingHorizontal: 24,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    marginTop: 8,
-  },
-  emptyGlowRing: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    backgroundColor: 'rgba(16, 185, 129, 0.06)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  emptyIconWrap: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    backgroundColor: COLORS.successSoft,
-    borderWidth: 1,
-    borderColor: COLORS.successBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginBottom: 6,
-  },
-  empty: {
-    fontSize: 13.5,
-    color: COLORS.textSecondary,
-    textAlign: 'center',
-    lineHeight: 19,
-  },
-  list: { paddingBottom: 112 },
+  title: { ...TYPE.title, fontSize: 28, color: COLORS.ink },
+  subtitle: { ...TYPE.caption, color: COLORS.inkSoft, marginTop: 2, marginBottom: 16 },
+  // segmented control
+  filters: { flexDirection: 'row', backgroundColor: '#E4E9EF', borderRadius: RADII.md, padding: 3, marginBottom: 12 },
+  filter: { flex: 1, minHeight: 40, justifyContent: 'center', alignItems: 'center', borderRadius: RADII.sm, paddingHorizontal: 6 },
+  filterActive: { backgroundColor: COLORS.card, ...SHADOW },
+  filterText: { ...TYPE.caption, fontWeight: '600', color: COLORS.inkSoft, textAlign: 'center' },
+  filterTextActive: { color: COLORS.ink },
+  listCard: { flexGrow: 0, flexShrink: 1, backgroundColor: COLORS.card, borderRadius: RADII.lg, ...SHADOW, marginBottom: 12 },
+  list: { paddingHorizontal: 16 },
   item: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: COLORS.surface,
-    borderRadius: RADII.cardSm,
-    padding: 14,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderLeftWidth: 4,
     gap: 12,
+    minHeight: TOUCH_MIN,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.line,
   },
-  iconBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  itemTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 5,
-  },
-  severityPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  severityText: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-  },
-  message: {
-    fontSize: 14.5,
-    fontWeight: '600',
-    color: COLORS.text,
-    lineHeight: 20,
-  },
-  time: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  date: {
-    fontSize: 11.5,
-    color: COLORS.textMuted,
-    marginTop: 4,
-  },
+  itemIcon: { marginTop: 1 },
+  message: { ...TYPE.body, color: COLORS.ink },
+  time: { ...TYPE.caption, color: COLORS.inkSoft, marginTop: 2, fontVariant: ['tabular-nums'] },
+  empty: { alignItems: 'center', backgroundColor: COLORS.card, borderRadius: RADII.lg, paddingVertical: 40, paddingHorizontal: 24, gap: 8, ...SHADOW },
+  emptyTitle: { ...TYPE.section, color: COLORS.ink },
+  emptyText: { ...TYPE.body, color: COLORS.inkSoft, textAlign: 'center', paddingVertical: 12 },
 });

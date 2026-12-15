@@ -26,8 +26,15 @@ export const BROKER_URL = USE_CLOUD ? CLOUD_URL : 'wss://broker.hivemq.com:8884/
 
 // Plage metier de la chaine du froid (affichage / bande de la courbe).
 // Le DECLENCHEMENT de l'alerte est calcule par l'objet, pas par l'app.
-export const TEMP_MIN = 2;
-export const TEMP_MAX = 8;
+// Reglable dans le .env pour suivre le mode demo de l'objet (ex. 20 a 30 C en salle).
+// Expo remplace process.env.EXPO_PUBLIC_* au moment du bundle : la variable doit
+// etre ecrite en entier (pas d'acces dynamique process.env[nom]).
+const numOr = (raw, fallback) => {
+  const n = Number(raw);
+  return raw !== undefined && raw !== '' && Number.isFinite(n) ? n : fallback; // 0 est une valeur valide
+};
+export const TEMP_MIN = numOr(process.env.EXPO_PUBLIC_TEMP_MIN, 2);
+export const TEMP_MAX = numOr(process.env.EXPO_PUBLIC_TEMP_MAX, 8);
 
 // Nombre de points conserves pour la courbe (historique glissant).
 export const HISTORY_SIZE = 60;

@@ -19,6 +19,7 @@ import {
   USE_CLOUD,
 } from '../config/fridge';
 import { loadSnapshot, saveSnapshot } from '../services/offlineCache';
+import { latencyStats, nowMs, sleep } from '../utils/latency';
 import { tsToDate } from '../utils/time';
 
 // Delai max d'attente de la reponse de l'objet a une commande.
@@ -30,6 +31,10 @@ const BACKGROUND_GRACE_MS = 30000;
 // Mode hors ligne : on sauvegarde le dernier etat connu au plus toutes les X ms
 // (une mesure arrive toutes les 5 s : inutile d'ecrire a chaque message).
 const CACHE_SAVE_DEBOUNCE_MS = 3000;
+// Mesure de latence : nombre de pings par niveau de QoS, pause entre deux pings, delai de perte.
+const PINGS_PER_QOS = 20;
+const PING_GAP_MS = 150;
+const PING_TIMEOUT_MS = 3000;
 
 function logLifecycle(msg) {
   console.log(`[cycle de vie ${new Date().toLocaleTimeString()}] ${msg}`);
@@ -61,6 +66,9 @@ export function useFridgeMqtt() {
   const [dataSource, setDataSource] = useState('aucune');
   const [cachedAt, setCachedAt] = useState(null); // date de sauvegarde du cache affiche
   const liveRef = useRef(false); // vrai des qu'une mesure est arrivee en direct
+  // Latence : pings en cours (id -> {t0, echo, resolve}) et resultat du dernier test.
+  const pingsRef = useRef(new Map());
+  const [latency, setLatency] = useState({ running: false, progress: 0, total: 0, results: null });
 
   // Demarrage : on affiche le dernier etat connu (cache), sans ecraser ce qui
   // serait deja arrive du broker entre-temps (messages retenus).
@@ -146,7 +154,22 @@ export function useFridgeMqtt() {
           setDoorAlert(JSON.parse(text)); // {active, reason, muted, temp, ts}
           return;
         }
+        if (topic === TOPIC_CMD) {
+          // L'app est abonnee a frigo/1/# : elle recoit l'ECHO de ses propres commandes.
+          // Pour un ping, cet echo mesure l'aller-retour app <-> broker seul.
+          const c = JSON.parse(text);
+          const p = c.action === 'ping' ? pingsRef.current.get(c.id) : null;
+          if (p && p.echo === null) p.echo = nowMs() - p.t0;
+          return;
+        }
         if (topic === TOPIC_ALERT_ACK) {
+          const a = JSON.parse(text);
+          if (a.action === 'pong') {
+            // Reponse de l'objet a un ping : aller-retour complet app -> broker -> objet -> broker -> app.
+            const p = pingsRef.current.get(a.id);
+            if (p) p.resolve({ broker: p.echo, full: nowMs() - p.t0 });
+            return;
+          }
           // Reponse de l'objet {action, applied, ts} : la commande a ete traitee.
           clearTimeout(ackTimerRef.current);
           setCmdState('idle');
@@ -211,6 +234,59 @@ export function useFridgeMqtt() {
     };
   }, []);
 
+  // Un ping : resout {broker, full} en ms, ou {broker: null, full: null} si perdu (timeout).
+  const pingOnce = useCallback((qos) => {
+    const client = clientRef.current;
+    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const p = pingsRef.current.get(id);
+        pingsRef.current.delete(id);
+        resolve({ broker: p?.echo ?? null, full: null });
+      }, PING_TIMEOUT_MS);
+      pingsRef.current.set(id, {
+        t0: nowMs(),
+        echo: null,
+        resolve: (r) => {
+          clearTimeout(timer);
+          pingsRef.current.delete(id);
+          resolve(r);
+        },
+      });
+      client.publish(TOPIC_CMD, JSON.stringify({ action: 'ping', id }), { qos });
+    });
+  }, []);
+
+  // Test complet : PINGS_PER_QOS pings en QoS 0, puis autant en QoS 1, l'un apres l'autre.
+  const runLatencyTest = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !client.connected) {
+      setErrorMsg('Mesure impossible : broker non connecte');
+      return;
+    }
+    const total = PINGS_PER_QOS * 2;
+    let done = 0;
+    setLatency({ running: true, progress: 0, total, results: null });
+    const results = {};
+    for (const qos of [0, 1]) {
+      const raw = [];
+      for (let i = 0; i < PINGS_PER_QOS; i++) {
+        raw.push(await pingOnce(qos));
+        done += 1;
+        setLatency((s) => ({ ...s, progress: done }));
+        await sleep(PING_GAP_MS);
+      }
+      results[`qos${qos}`] = {
+        broker: latencyStats(raw.map((r) => r.broker)),
+        full: latencyStats(raw.map((r) => r.full)),
+      };
+    }
+    const at = new Date();
+    setLatency({ running: false, progress: total, total, results: { ...results, at } });
+    // Trace complete dans les logs Expo : c'est la preuve a garder pour le dossier.
+    console.log(`[latence ${at.toISOString()}] ${JSON.stringify(results)}`);
+  }, [pingOnce]);
+
   // Demande a l'objet de couper son buzzer. L'alerte, elle, reste active
   // (pas d'effet de bord) : seul l'objet decide quand elle se termine.
   // QoS 1 : le broker confirme la reception (PUBACK), la commande ne se perd pas en route.
@@ -256,5 +332,7 @@ export function useFridgeMqtt() {
     appState,
     dataSource,
     cachedAt,
+    latency,
+    runLatencyTest,
   };
 }

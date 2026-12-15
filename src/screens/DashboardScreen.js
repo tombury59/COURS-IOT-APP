@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef } from 'react';
 import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Banner } from '../components/Banner';
+import { LatencyCard } from '../components/LatencyCard';
 import { StatusRow } from '../components/StatusRow';
 import TemperatureChart from '../components/TemperatureChart';
 import { STALE_SEC, TEMP_MAX, TEMP_MIN, TOPIC_WILDCARD, USE_CLOUD } from '../config/fridge';
@@ -359,6 +360,8 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
           <Text style={styles.topicInfo}>{TOPIC_WILDCARD}</Text>
         </View>
       </View>
+
+      <LatencyCard latency={mqtt.latency} onRun={mqtt.runLatencyTest} disabled={!isBrokerLive} />
 
       {errorMsg && (
         <View style={styles.errorBox}>

@@ -170,12 +170,33 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   memcpy(msg, payload, n);
   msg[n] = '\0';
 
-  Serial.print("<- ");
-  Serial.print(topic);
-  Serial.print(" ");
-  Serial.println(msg);
+  bool isPing = strstr(msg, "\"ping\"") != NULL;
+  if (!isPing) {   // pas de log pour les pings : 40 lignes par test, et ça ajouterait du délai
+    Serial.print("<- ");
+    Serial.print(topic);
+    Serial.print(" ");
+    Serial.println(msg);
+  }
 
   if (strcmp(topic, TOPIC_CMD) != 0) return;
+
+  // Mesure de latence : {"action":"ping","id":"..."} -> on renvoie aussitôt {"action":"pong","id":"..."}.
+  // L'app chronomètre l'aller-retour avec sa propre horloge (pas besoin de synchroniser les horloges).
+  if (isPing) {
+    char id[32] = "";
+    const char* p = strstr(msg, "\"id\":\"");
+    if (p != NULL) {
+      p += 6;
+      unsigned int i = 0;
+      while (p[i] != '\0' && p[i] != '"' && i < sizeof(id) - 1) { id[i] = p[i]; i++; }
+      id[i] = '\0';
+    }
+    String r = "{\"action\":\"pong\",\"id\":\"";
+    r += id;
+    r += "\"}";
+    mqtt.publish(TOPIC_ALERT_ACK, r.c_str(), false);
+    return;
+  }
 
   if (strstr(msg, "\"ack_alarm\"") != NULL) {
     bool applied = tempAlarm || doorAlarm;   // rien à acquitter si aucune alarme en cours

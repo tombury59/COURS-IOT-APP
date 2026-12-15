@@ -1,0 +1,15 @@
+services:
+  backend-frigo:
+    build: .
+    container_name: backend-frigo
+    restart: unless-stopped
+    env_file: .env
+    # No published port: the service only makes outgoing connections (broker, Supabase).
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

@@ -16,6 +16,10 @@ export const TOPIC_DOOR = `${TOPIC_BASE}/door`;
 export const TOPIC_ALERT_TEMP = `${TOPIC_BASE}/alert/temperature`;
 export const TOPIC_ALERT_DOOR = `${TOPIC_BASE}/alert/door`;
 export const TOPIC_CONFIG = `${TOPIC_BASE}/config`; // prevu (app -> ESP32)
+// Commandes app -> objet. Seul topic ou l'ACL du broker autorise l'app a ecrire.
+export const TOPIC_CMD = `${TOPIC_BASE}/cmd`;
+// Reponse de l'objet a une commande d'acquittement {action, applied, ts}.
+export const TOPIC_ALERT_ACK = `${TOPIC_BASE}/alert/ack`;
 
 // URL du broker en WebSocket securise (wss), port + chemin inclus.
 export const BROKER_URL = USE_CLOUD ? CLOUD_URL : 'wss://broker.hivemq.com:8884/mqtt';

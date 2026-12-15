@@ -41,3 +41,9 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Arduino secrets (Wi-Fi + MQTT passwords) - never commit
+arduino_secrets.h
+
+# IDE settings
+.idea/

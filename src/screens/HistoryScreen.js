@@ -19,7 +19,8 @@ export default function HistoryScreen() {
 
   // Les lignes arrivent du plus recent au plus ancien -> on inverse pour la courbe.
   const points = useMemo(
-    () => [...rows].reverse().map((r) => ({ value: r.temp, at: new Date(r.recu_le) })),
+    // Heure de mesure de l'objet ; a defaut (heure inconnue), heure d'arrivee en base.
+    () => [...rows].reverse().map((r) => ({ value: r.temp, at: new Date(r.mesure_ts ?? r.recu_le) })),
     [rows]
   );
 
@@ -113,7 +114,7 @@ export default function HistoryScreen() {
         const isNum = typeof r.temp === 'number';
         const inRange = isNum && r.temp >= TEMP_MIN && r.temp <= TEMP_MAX;
         const badgeColor = !isNum ? COLORS.textMuted : inRange ? COLORS.success : COLORS.danger;
-        const dt = new Date(r.recu_le);
+        const dt = new Date(r.mesure_ts ?? r.recu_le);
 
         return (
           <View key={r.id ?? `${r.recu_le}-${i}`} style={styles.row}>

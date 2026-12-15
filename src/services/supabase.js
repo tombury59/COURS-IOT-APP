@@ -13,26 +13,19 @@ export const supabase =
 
 export const supabaseConfigured = !!supabase;
 
-// Enregistre une mesure dans la table `mesures`.
-export async function insertMesure({ temp, hum, mesureTs }) {
-  if (!supabase) return;
-  const { error } = await supabase.from('mesures').insert({
-    frigo: TOPIC_BASE,
-    temp,
-    hum,
-    // mesure_ts = horodatage de l'objet (ISO), null si inconnu (ts=0).
-    mesure_ts: mesureTs ? mesureTs.toISOString() : null,
-  });
-  if (error) throw error;
-}
+// L'app est en LECTURE SEULE : les mesures sont inserees par le service backend-frigo
+// (cle service_role cote serveur). La cle anon de l'app n'a plus le droit d'ecrire.
 
-// Lit les dernieres mesures (les plus recentes d'abord).
+// Lit les dernieres mesures de ce frigo (les plus recentes d'abord).
+// Tri par mesure_ts (heure de MESURE sur l'objet) et non recu_le (heure d'arrivee en base) :
+// les mesures rejouees apres une coupure arrivent en retard mais doivent rester a leur place.
 export async function fetchMesures({ limit = 300 } = {}) {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('mesures')
     .select('temp, hum, mesure_ts, recu_le')
-    .order('recu_le', { ascending: false })
+    .eq('frigo', TOPIC_BASE)
+    .order('mesure_ts', { ascending: false, nullsFirst: false })
     .limit(limit);
   if (error) throw error;
   return data || [];

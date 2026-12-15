@@ -10,7 +10,7 @@ import { COLORS, RADII } from '../theme/tokens';
 import { fmtDuration } from '../utils/time';
 
 // Ecran "tableau de bord" : purement presentatif, il recoit l'etat en props.
-export default function DashboardScreen({ mqtt, alerts, sync }) {
+export default function DashboardScreen({ mqtt, alerts }) {
   const { brokerStatus, sensorStatus, temp, hum, measureTs, lastSeen, door, errorMsg, history } = mqtt;
   const {
     alertActive,
@@ -73,11 +73,8 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
   const clampedTemp = hasTemp ? Math.max(gaugeMin, Math.min(gaugeMax, temp)) : gaugeMin;
   const markerPct = hasTemp ? ((clampedTemp - gaugeMin) / gaugeSpan) * 100 : 0;
 
-  const histoLabel = !sync?.enabled
-    ? 'non configuré'
-    : sync.error
-    ? 'erreur'
-    : `${sync.savedCount} enreg.`;
+  // L'historique est enregistre cote serveur (backend-frigo), plus par l'app.
+  const histoLabel = 'par le serveur';
 
   const mesureLabel = measureTs
     ? measureTs.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -353,7 +350,7 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
           label="Alerte temp."
           value={usingLocalTemp ? 'locale (secours)' : 'objet'}
         />
-        <StatusRow icon="sync-outline" label="Synchronisation" value={histoLabel} isLast />
+        <StatusRow icon="server-outline" label="Historique" value={histoLabel} isLast />
 
         <View style={styles.topicChip}>
           <Ionicons name="code-slash-outline" size={12} color={COLORS.textMuted} />

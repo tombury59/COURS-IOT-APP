@@ -39,9 +39,6 @@ export const STALE_SEC = Number(process.env.EXPO_PUBLIC_STALE_SEC) || 30;
 // --- Supabase (historique / tracabilite) ---
 export const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
 export const SUPABASE_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
-// Intervalle minimum entre deux enregistrements en base (anti-spam : une
-// mesure arrive toutes les 5 s, inutile de tout stocker).
-export const SYNC_THROTTLE_SEC = Number(process.env.EXPO_PUBLIC_SYNC_THROTTLE_SEC) || 30;
 
 // Filet de securite : si l'objet ne publie PAS alert/temperature, l'app
 // declenche elle-meme une alerte apres ce delai passe hors plage (secondes).

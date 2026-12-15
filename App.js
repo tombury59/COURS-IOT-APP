@@ -5,7 +5,6 @@ import { Tabs } from './src/components/Tabs';
 import { useAlertNotifications } from './src/hooks/useAlertNotifications';
 import { useColdChainAlerts } from './src/hooks/useColdChainAlerts';
 import { useFridgeMqtt } from './src/hooks/useFridgeMqtt';
-import { useMeasureSync } from './src/hooks/useMeasureSync';
 import AlertsScreen from './src/screens/AlertsScreen';
 import DashboardScreen from './src/screens/DashboardScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
@@ -14,7 +13,8 @@ import { COLORS } from './src/theme/tokens';
 // App.js n'est qu'un "chef d'orchestre" :
 //  - useFridgeMqtt      : donnees brutes du contrat (mesure, porte, alertes objet, status)
 //  - useColdChainAlerts : agrege ces alertes + "capteur muet" / "mesure perimee"
-//  - useMeasureSync     : enregistre les mesures dans Supabase (throttle)
+// L'app est en LECTURE SEULE sur Supabase : les mesures sont enregistrees par le
+// service backend-frigo (VPS), meme quand aucune app n'est ouverte.
 export default function App() {
   const mqtt = useFridgeMqtt();
   const alerts = useColdChainAlerts({
@@ -22,12 +22,6 @@ export default function App() {
     sensorStatus: mqtt.sensorStatus,
     tempAlert: mqtt.tempAlert,
     doorAlert: mqtt.doorAlert,
-    lastSeen: mqtt.lastSeen,
-  });
-  const sync = useMeasureSync({
-    temp: mqtt.temp,
-    hum: mqtt.hum,
-    measureTs: mqtt.measureTs,
     lastSeen: mqtt.lastSeen,
   });
   // Notifications systeme sur chaque nouvelle alerte "danger" du journal.
@@ -68,7 +62,7 @@ export default function App() {
     <View style={containerStyle}>
       <StatusBar style="light" />
       <View style={styles.screenWrap}>
-        {view === 'dashboard' && <DashboardScreen mqtt={mqtt} alerts={alerts} sync={sync} />}
+        {view === 'dashboard' && <DashboardScreen mqtt={mqtt} alerts={alerts} />}
         {view === 'alerts' && <AlertsScreen alerts={alerts.alerts} />}
         {view === 'history' && <HistoryScreen />}
       </View>

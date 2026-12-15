@@ -21,6 +21,12 @@
 #include "ArduinoGraphics.h"     // doit être inclus AVANT Arduino_LED_Matrix
 #include "Arduino_LED_Matrix.h"
 #include "arduino_secrets.h"     // SECRET_SSID, SECRET_PASS, SECRET_MQTT_PASS (jamais sur GitHub)
+#include "OTAUpdate.h"           // mise à jour à distance (fournie avec le support UNO R4)
+#include "ota_root_ca.h"         // certificats racine Let's Encrypt pour le téléchargement HTTPS
+
+// ---------- Version du programme ----------
+// À incrémenter à chaque nouvelle version : c'est elle qui prouve qu'une mise à jour OTA a eu lieu.
+const char* FW_VERSION = "1.1.0";
 
 // ---------- Connexion ----------
 const char* MQTT_HOST = "mqtt.romain-gore.fr";
@@ -35,6 +41,10 @@ const char* TOPIC_ALERT_TEMP = "frigo/1/alert/temperature";
 const char* TOPIC_ALERT_DOOR = "frigo/1/alert/door";
 const char* TOPIC_ALERT_ACK  = "frigo/1/alert/ack";   // réponse de la carte à une commande d'acquittement
 const char* TOPIC_CMD        = "frigo/1/cmd";         // commandes envoyées par l'app (ACL : app-frigo seulement)
+const char* TOPIC_INFO       = "frigo/1/info";        // version du programme + état de la mise à jour (retenu)
+const char* TOPIC_OTA        = "frigo/1/ota";         // ordre de mise à jour (ACL : admin SEULEMENT, pas l'app)
+// La carte refuse toute mise à jour qui ne vient pas de NOTRE serveur.
+const char* OTA_URL_PREFIX   = "https://mqtt.romain-gore.fr/ota/";
 
 // ---------- Règles métier ----------
 // En vrai frigo de pharmacie : 2 à 8 °C. Dans une salle à ~20 °C, l'alarme sonnerait en permanence :
@@ -89,6 +99,12 @@ bool buzzerOn = false;
 // Remis à false quand l'alarme correspondante se termine : la prochaine alarme sonnera.
 bool tempMuted = false;
 bool doorMuted = false;
+
+// Mise à jour OTA : l'ordre est reçu dans le callback MQTT mais exécuté dans loop()
+// (un téléchargement de plusieurs secondes ne doit pas bloquer le callback).
+OTAUpdate ota;
+char otaUrl[128] = "";
+bool otaPending = false;
 // Raison et heure de l'alarme en cours : réutilisées quand on republie l'alerte après un acquittement.
 const char* tempReason = "";
 const char* doorReason = "";
@@ -220,6 +236,93 @@ void tryConnectWifi() {
 
 // Réception d'une commande sur frigo/1/cmd. Format attendu : {"action":"ack_alarm"}
 // Toute autre commande est ignorée (journalisée, aucun effet).
+// Publie la version et l'état de mise à jour (retenu : l'app et l'admin le voient dès leur connexion).
+void publishInfo(const char* otaState) {
+  String p = "{\"fw\":\"";
+  p += FW_VERSION;
+  p += "\",\"wifi_fw\":\"";
+  p += WiFi.firmwareVersion();
+  p += "\",\"ota\":\"";
+  p += otaState;
+  p += "\",\"ts\":";
+  p += String(nowEpoch());
+  p += "}";
+  publishMsg(TOPIC_INFO, p, true);
+}
+
+// Copie la valeur texte du champ JSON "key" dans out (parseur minimal, sans bibliothèque).
+bool jsonField(const char* msg, const char* key, char* out, size_t outSize) {
+  char pattern[24];
+  snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
+  const char* p = strstr(msg, pattern);
+  if (p == NULL) return false;
+  p += strlen(pattern);
+  size_t i = 0;
+  while (p[i] != '\0' && p[i] != '"' && i < outSize - 1) { out[i] = p[i]; i++; }
+  out[i] = '\0';
+  return p[i] == '"';   // faux si la valeur est tronquée
+}
+
+// Ordre de mise à jour : {"url":"https://mqtt.romain-gore.fr/ota/frigo-1.1.0.ota","version":"1.1.0"}
+void handleOtaOrder(const char* msg) {
+  char url[sizeof(otaUrl)];
+  char version[16] = "";
+  if (!jsonField(msg, "url", url, sizeof(url))) { Serial.println("OTA refusée : URL absente ou trop longue"); publishInfo("refusee_url"); return; }
+  jsonField(msg, "version", version, sizeof(version));
+  // 1. Source autorisée uniquement : notre serveur, en HTTPS.
+  size_t n = strlen(url);
+  if (strncmp(url, OTA_URL_PREFIX, strlen(OTA_URL_PREFIX)) != 0 || n < 4 || strcmp(url + n - 4, ".ota") != 0) {
+    Serial.print("OTA refusée : source non autorisée "); Serial.println(url);
+    publishInfo("refusee_source");
+    return;
+  }
+  // 2. Déjà à jour : on ignore (évite une boucle si l'ordre est resté retenu sur le broker).
+  if (version[0] != '\0' && strcmp(version, FW_VERSION) == 0) {
+    Serial.println("OTA ignorée : déjà en version demandée");
+    publishInfo("deja_a_jour");
+    return;
+  }
+  strncpy(otaUrl, url, sizeof(otaUrl));
+  otaPending = true;
+}
+
+void otaFail(const char* step, int code) {
+  Serial.print("OTA échec à l'étape "); Serial.print(step); Serial.print(", code "); Serial.println(code);
+  String state = String("echec_") + step;
+  publishInfo(state.c_str());
+}
+
+// Télécharge (HTTPS vérifié), contrôle (CRC) puis installe. En cas de succès la carte
+// redémarre sur la nouvelle version ; en cas d'échec elle continue avec l'ancienne.
+// Limite : pendant le téléchargement (quelques secondes) la surveillance est suspendue.
+void runOta() {
+  otaPending = false;
+  Serial.print("OTA : téléchargement de "); Serial.println(otaUrl);
+  setBuzzer(false);
+  publishInfo("telechargement");
+
+  int ret = ota.begin("/update.bin");
+  if (ret != OTAUpdate::OTA_ERROR_NONE) { otaFail("begin", ret); return; }
+  ret = ota.setCACert(OTA_ROOT_CA);
+  if (ret != OTAUpdate::OTA_ERROR_NONE) { otaFail("certificat", ret); return; }
+  int size = ota.startDownload(otaUrl, "/update.bin");
+  if (size <= 0) { otaFail("telechargement", size); return; }
+  int progress = 0;
+  while ((progress = ota.downloadProgress()) >= 0 && progress < size) {
+    mqtt.loop();   // garde la connexion MQTT vivante pendant le téléchargement
+    delay(100);
+  }
+  if (progress < 0) { otaFail("telechargement", progress); return; }
+  Serial.print("OTA : "); Serial.print(size); Serial.println(" octets reçus, vérification...");
+  ret = ota.verify();   // contrôle de l'en-tête et du CRC32 du fichier .ota
+  if (ret != OTAUpdate::OTA_ERROR_NONE) { otaFail("verification", ret); return; }
+  publishInfo("installation");
+  mqtt.loop();
+  delay(300);
+  ret = ota.update("/update.bin");   // en cas de succès : la carte redémarre ici
+  otaFail("installation", ret);
+}
+
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   // PubSubClient réutilise son buffer interne pour publier : on copie le message AVANT de publier.
   char msg[128];
@@ -235,6 +338,10 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     Serial.println(msg);
   }
 
+  if (strcmp(topic, TOPIC_OTA) == 0) {
+    handleOtaOrder(msg);
+    return;
+  }
   if (strcmp(topic, TOPIC_CMD) != 0) return;
 
   // Mesure de latence : {"action":"ping","id":"..."} -> on renvoie aussitôt {"action":"pong","id":"..."}.
@@ -294,6 +401,8 @@ void tryConnectMqtt() {
     // Session "propre" (clean session) : le broker oublie nos abonnements à chaque déconnexion,
     // il faut donc se réabonner à CHAQUE connexion. QoS 1 : une commande ne doit pas se perdre.
     mqtt.subscribe(TOPIC_CMD, 1);
+    mqtt.subscribe(TOPIC_OTA, 1);
+    publishInfo("pret");
     publishDoor();
     // Resynchronise les alertes retenues sur l'état RÉEL de la carte : après un redémarrage
     // pendant une alarme, le broker garderait sinon un "active:true" périmé.
@@ -454,6 +563,7 @@ void loop() {
   tryConnectMqtt();
   mqtt.loop();
   flushQueue();
+  if (otaPending) runOta();
   handleDoor();
   handleMeasure();
   handleOutputs();

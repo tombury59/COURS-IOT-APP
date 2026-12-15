@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 // Build "dist" de mqtt v4 : utilise le WebSocket global de React Native,
 // sans les modules Node (stream, buffer...) qu'exigerait la v5.
 import mqtt from 'mqtt/dist/mqtt';
@@ -21,6 +22,14 @@ import { tsToDate } from '../utils/time';
 
 // Delai max d'attente de la reponse de l'objet a une commande.
 const ACK_TIMEOUT_MS = 8000;
+// Cycle de vie : en arriere-plan, on coupe proprement la connexion apres ce delai
+// (un simple aller-retour vers une autre app ne coupe donc rien). L'OS suspendrait
+// de toute facon le JS : autant fermer nous-memes, proprement, et economiser batterie/data.
+const BACKGROUND_GRACE_MS = 30000;
+
+function logLifecycle(msg) {
+  console.log(`[cycle de vie ${new Date().toLocaleTimeString()}] ${msg}`);
+}
 
 // Hook : encapsule TOUTE la logique MQTT et expose l'etat "brut" du frigo,
 // tel que decrit par le contrat. L'app CONSOMME ces topics (y compris les
@@ -40,8 +49,10 @@ export function useFridgeMqtt() {
   // Commande "acquitter l'alarme" : etat de l'envoi. L'etat "acquitte" lui-meme
   // vient du champ `muted` des alertes retenues (tempAlert / doorAlert).
   const [cmdState, setCmdState] = useState('idle'); // idle | envoi | envoyee | erreur
+  const [appState, setAppState] = useState(AppState.currentState); // active | background | inactive
   const clientRef = useRef(null);
   const ackTimerRef = useRef(null);
+  const pausedRef = useRef(false); // vrai quand NOUS avons coupe la connexion (arriere-plan)
 
   useEffect(() => {
     const options = {
@@ -69,7 +80,8 @@ export function useFridgeMqtt() {
       });
     });
     client.on('reconnect', () => setBrokerStatus('reconnexion...'));
-    client.on('close', () => setBrokerStatus('deconnecte'));
+    // "en pause" = coupure volontaire (arriere-plan), a distinguer d'une vraie panne.
+    client.on('close', () => setBrokerStatus(pausedRef.current ? 'en pause' : 'deconnecte'));
     client.on('offline', () => setBrokerStatus('hors ligne'));
     client.on('error', (err) => setErrorMsg(err?.message || String(err)));
 
@@ -123,6 +135,44 @@ export function useFridgeMqtt() {
     };
   }, []);
 
+  // Cycle de vie : premier plan -> connecte ; arriere-plan -> coupe apres BACKGROUND_GRACE_MS ;
+  // arret (demontage) -> client.end() dans le nettoyage de l'effet ci-dessus.
+  useEffect(() => {
+    let pauseTimer = null;
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppState(next);
+      const client = clientRef.current;
+      if (!client) return;
+
+      if (next === 'active') {
+        clearTimeout(pauseTimer);
+        if (pausedRef.current) {
+          pausedRef.current = false;
+          logLifecycle('premier plan -> reconnexion MQTT');
+          setBrokerStatus('connexion...');
+          client.reconnect(); // les messages retenus (status, door, alertes) reviennent aussitot
+        } else {
+          logLifecycle('premier plan (connexion conservee)');
+        }
+      } else if (next === 'background') {
+        logLifecycle(`arriere-plan -> deconnexion dans ${BACKGROUND_GRACE_MS / 1000} s si pas de retour`);
+        clearTimeout(pauseTimer);
+        pauseTimer = setTimeout(() => {
+          pausedRef.current = true;
+          // Les anciennes mesures ne sont plus "fraiches" : on oublie l'heure de reception
+          // pour ne pas declencher une fausse alerte "mesure perimee" au retour.
+          setLastSeen(null);
+          logLifecycle('arriere-plan prolonge -> connexion MQTT fermee proprement');
+          client.end(false);
+        }, BACKGROUND_GRACE_MS);
+      }
+    });
+    return () => {
+      clearTimeout(pauseTimer);
+      sub.remove();
+    };
+  }, []);
+
   // Demande a l'objet de couper son buzzer. L'alerte, elle, reste active
   // (pas d'effet de bord) : seul l'objet decide quand elle se termine.
   // QoS 1 : le broker confirme la reception (PUBACK), la commande ne se perd pas en route.
@@ -165,5 +215,6 @@ export function useFridgeMqtt() {
     errorMsg,
     cmdState,
     ackAlarm,
+    appState,
   };
 }

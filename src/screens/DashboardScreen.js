@@ -90,6 +90,18 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
 
   const isBrokerLive = brokerStatus === 'connecte';
 
+  // Mode hors ligne : on affiche le dernier etat connu, en le signalant clairement.
+  const { dataSource, cachedAt } = mqtt;
+  const showingCache = hasTemp && dataSource === 'cache';
+  const offlineBanner = hasTemp && (!isBrokerLive || showingCache);
+  const knownAt = showingCache ? cachedAt : measureTs || lastSeen;
+  const knownAtLabel = knownAt
+    ? knownAt.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    : 'heure inconnue';
+  const offlineText = !isBrokerLive
+    ? `Hors ligne : dernier état connu du ${knownAtLabel}`
+    : `Dernier état connu du ${knownAtLabel}, en attente d'une mesure en direct…`;
+
   // Bouton "Couper l'alarme" : visible seulement pendant une alarme calculee par l'OBJET
   // (pas le filet local de l'app : la carte, elle, ne sonnerait pas).
   // "Acquittee" = chaque alarme active de l'objet porte muted:true (message retenu).
@@ -153,6 +165,9 @@ export default function DashboardScreen({ mqtt, alerts, sync }) {
           </Text>
         </View>
       </View>
+
+      {/* Mode hors ligne : donnees issues du cache du telephone */}
+      {offlineBanner && <Banner level="watch">{offlineText}</Banner>}
 
       {/* Bannieres d'alertes actives */}
       {sensorOffline && <Banner level="danger">ALERTE : capteur muet (statut offline)</Banner>}

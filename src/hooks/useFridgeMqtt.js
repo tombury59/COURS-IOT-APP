@@ -18,6 +18,7 @@ import {
   TOPIC_WILDCARD,
   USE_CLOUD,
 } from '../config/fridge';
+import { loadSnapshot, saveSnapshot } from '../services/offlineCache';
 import { tsToDate } from '../utils/time';
 
 // Delai max d'attente de la reponse de l'objet a une commande.
@@ -26,6 +27,9 @@ const ACK_TIMEOUT_MS = 8000;
 // (un simple aller-retour vers une autre app ne coupe donc rien). L'OS suspendrait
 // de toute facon le JS : autant fermer nous-memes, proprement, et economiser batterie/data.
 const BACKGROUND_GRACE_MS = 30000;
+// Mode hors ligne : on sauvegarde le dernier etat connu au plus toutes les X ms
+// (une mesure arrive toutes les 5 s : inutile d'ecrire a chaque message).
+const CACHE_SAVE_DEBOUNCE_MS = 3000;
 
 function logLifecycle(msg) {
   console.log(`[cycle de vie ${new Date().toLocaleTimeString()}] ${msg}`);
@@ -53,6 +57,29 @@ export function useFridgeMqtt() {
   const clientRef = useRef(null);
   const ackTimerRef = useRef(null);
   const pausedRef = useRef(false); // vrai quand NOUS avons coupe la connexion (arriere-plan)
+  // Origine des donnees affichees : 'aucune' | 'cache' (telephone) | 'direct' (broker).
+  const [dataSource, setDataSource] = useState('aucune');
+  const [cachedAt, setCachedAt] = useState(null); // date de sauvegarde du cache affiche
+  const liveRef = useRef(false); // vrai des qu'une mesure est arrivee en direct
+
+  // Demarrage : on affiche le dernier etat connu (cache), sans ecraser ce qui
+  // serait deja arrive du broker entre-temps (messages retenus).
+  useEffect(() => {
+    loadSnapshot().then((s) => {
+      if (!s || liveRef.current) return;
+      setTemp((prev) => prev ?? s.temp);
+      setHum((prev) => prev ?? s.hum);
+      setMeasureTs((prev) => prev ?? s.measureTs);
+      setDoor((prev) => (prev.open === null ? s.door : prev));
+      setTempAlert((prev) => prev ?? s.tempAlert);
+      setDoorAlert((prev) => prev ?? s.doorAlert);
+      setSensorStatus((prev) => (prev === 'inconnu' ? s.sensorStatus : prev));
+      setHistory((prev) => (prev.length ? prev : s.history));
+      setCachedAt(s.savedAt);
+      setDataSource('cache');
+      console.log(`[hors ligne] dernier etat connu restaure (sauvegarde du ${s.savedAt?.toLocaleString()})`);
+    });
+  }, []);
 
   useEffect(() => {
     const options = {
@@ -102,6 +129,8 @@ export function useFridgeMqtt() {
           }
           if (typeof data.hum === 'number') setHum(data.hum);
           setLastSeen(new Date());
+          liveRef.current = true;
+          setDataSource('direct');
           return;
         }
         if (topic === TOPIC_DOOR) {
@@ -134,6 +163,15 @@ export function useFridgeMqtt() {
       clientRef.current = null;
     };
   }, []);
+
+  // Sauvegarde du dernier etat connu, seulement pour des donnees recues en direct.
+  useEffect(() => {
+    if (dataSource !== 'direct') return;
+    const id = setTimeout(() => {
+      saveSnapshot({ temp, hum, measureTs, door, tempAlert, doorAlert, sensorStatus, history });
+    }, CACHE_SAVE_DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [dataSource, temp, hum, measureTs, door, tempAlert, doorAlert, sensorStatus, history]);
 
   // Cycle de vie : premier plan -> connecte ; arriere-plan -> coupe apres BACKGROUND_GRACE_MS ;
   // arret (demontage) -> client.end() dans le nettoyage de l'effet ci-dessus.
@@ -216,5 +254,7 @@ export function useFridgeMqtt() {
     cmdState,
     ackAlarm,
     appState,
+    dataSource,
+    cachedAt,
   };
 }

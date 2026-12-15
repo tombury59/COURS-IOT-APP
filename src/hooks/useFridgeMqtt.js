@@ -129,6 +129,17 @@ export function useFridgeMqtt() {
         }
         if (topic === TOPIC_TEMPERATURE) {
           const data = JSON.parse(text);
+          if (data.replay) {
+            // Mesure rejouee par la file d'attente de l'objet apres une coupure :
+            // on la range a sa place dans la courbe, sans en faire la valeur "actuelle".
+            const at = tsToDate(data.ts);
+            if (typeof data.temp === 'number' && at) {
+              setHistory((prev) =>
+                [...prev, { value: data.temp, at }].sort((a, b) => a.at - b.at).slice(-HISTORY_SIZE)
+              );
+            }
+            return;
+          }
           if (typeof data.temp === 'number') {
             setTemp(data.temp);
             const at = tsToDate(data.ts) || new Date();

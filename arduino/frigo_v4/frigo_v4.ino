@@ -66,6 +66,12 @@ NTPClient timeClient(ntpUdp, "pool.ntp.org");   // heure UTC
 // ---------- État ----------
 unsigned long lastMeasure = 0;
 unsigned long lastMqttAttempt = 0;
+// Reconnexion MQTT avec délai croissant (backoff exponentiel) : chaque tentative BLOQUE la carte
+// quelques secondes (connexion TLS qui échoue). Pendant une longue panne, espacer les tentatives
+// laisse la carte surveiller (mesures, alarme, buzzer) au lieu d'attendre le réseau.
+const unsigned long MQTT_RETRY_MIN_MS = 5000;
+const unsigned long MQTT_RETRY_MAX_MS = 60000;
+unsigned long mqttRetryDelay = MQTT_RETRY_MIN_MS;
 unsigned long lastWifiAttempt = 0;
 float lastTemp = NAN;
 
@@ -106,6 +112,57 @@ uint8_t FRAME_ALERT[8][12] = {
 unsigned long nowEpoch() {
   unsigned long t = timeClient.getEpochTime();
   return (t > 1700000000UL) ? t : 0;
+}
+
+// ---------- File d'attente hors ligne (mesures) ----------
+// Pendant une coupure (Wi-Fi ou broker), les mesures sont gardées en RAM puis renvoyées
+// à la reconnexion avec leur heure d'origine et "replay":true.
+// File circulaire : pleine, elle écrase la plus ancienne (la situation récente compte le plus).
+// Limite : en RAM, une coupure de courant vide la file.
+const int QUEUE_SIZE = 240;              // 240 x 5 s = 20 min de coupure
+const int QUEUE_FLUSH_PER_LOOP = 10;     // renvoi progressif : ne bloque pas la surveillance
+struct QueuedMeasure {
+  float temp;
+  float hum;
+  unsigned long ts;       // heure Unix (0 si l'heure NTP n'était pas encore connue)
+  unsigned long atMs;     // millis() au moment de la mesure, pour recalculer ts si besoin
+};
+QueuedMeasure measureQueue[QUEUE_SIZE];
+int queueHead = 0;        // index de la plus ancienne mesure
+int queueCount = 0;
+unsigned long queueDropped = 0;   // mesures perdues car la file était pleine
+
+void enqueueMeasure(float t, float h, unsigned long ts) {
+  int tail = (queueHead + queueCount) % QUEUE_SIZE;
+  measureQueue[tail] = { t, h, ts, millis() };
+  if (queueCount < QUEUE_SIZE) {
+    queueCount++;
+  } else {
+    queueHead = (queueHead + 1) % QUEUE_SIZE;   // pleine : on écrase la plus ancienne
+    queueDropped++;
+  }
+}
+
+// Renvoie au plus QUEUE_FLUSH_PER_LOOP mesures, dans l'ordre chronologique.
+void flushQueue() {
+  if (queueCount == 0 || !mqtt.connected()) return;
+  for (int i = 0; i < QUEUE_FLUSH_PER_LOOP && queueCount > 0; i++) {
+    QueuedMeasure& m = measureQueue[queueHead];
+    unsigned long ts = m.ts;
+    // Mesure prise avant la synchro NTP : on reconstitue son heure à partir de millis().
+    if (ts == 0 && nowEpoch() != 0) ts = nowEpoch() - (millis() - m.atMs) / 1000;
+    String p = "{\"temp\":" + String(m.temp, 1) + ",\"hum\":" + String(m.hum, 1) +
+               ",\"ts\":" + String(ts) + ",\"replay\":true}";
+    if (!mqtt.publish(TOPIC_TEMP, p.c_str(), false)) return;   // échec : on réessaiera au tour suivant
+    queueHead = (queueHead + 1) % QUEUE_SIZE;
+    queueCount--;
+    if (queueCount == 0) {
+      Serial.print("File d'attente vidée");
+      if (queueDropped > 0) { Serial.print(" ("); Serial.print(queueDropped); Serial.print(" mesures perdues, file pleine)"); }
+      Serial.println();
+      queueDropped = 0;
+    }
+  }
 }
 
 void publishMsg(const char* topic, const String& payload, bool retained) {
@@ -224,7 +281,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 
 void tryConnectMqtt() {
   if (mqtt.connected() || WiFi.status() != WL_CONNECTED) return;
-  if (lastMqttAttempt != 0 && millis() - lastMqttAttempt < 5000) return;
+  if (lastMqttAttempt != 0 && millis() - lastMqttAttempt < mqttRetryDelay) return;
   lastMqttAttempt = millis();
 
   String clientId = "uno-frigo1-" + String(random(0xffff), HEX);
@@ -232,6 +289,7 @@ void tryConnectMqtt() {
   // LWT : si la carte disparaît, le broker publie "offline" à sa place
   if (mqtt.connect(clientId.c_str(), MQTT_USER, SECRET_MQTT_PASS, TOPIC_STATUS, 1, true, "offline")) {
     Serial.println(" OK");
+    mqttRetryDelay = MQTT_RETRY_MIN_MS;   // connexion rétablie : prochain échec, on repart à 5 s
     mqtt.publish(TOPIC_STATUS, "online", true);
     // Session "propre" (clean session) : le broker oublie nos abonnements à chaque déconnexion,
     // il faut donc se réabonner à CHAQUE connexion. QoS 1 : une commande ne doit pas se perdre.
@@ -245,7 +303,11 @@ void tryConnectMqtt() {
     else           publishAlert(TOPIC_ALERT_DOOR, false, "door_closed", false, nowEpoch());
   } else {
     Serial.print(" échec, code ");
-    Serial.println(mqtt.state());
+    Serial.print(mqtt.state());
+    mqttRetryDelay = min(mqttRetryDelay * 2, MQTT_RETRY_MAX_MS);   // 5 -> 10 -> 20 -> 40 -> 60 s
+    Serial.print(" (nouvel essai dans ");
+    Serial.print(mqttRetryDelay / 1000);
+    Serial.println(" s)");
   }
 }
 
@@ -282,9 +344,20 @@ void handleMeasure() {
   }
   lastTemp = t;
 
-  String p = "{\"temp\":" + String(t, 1) + ",\"hum\":" + String(h, 1) +
-             ",\"ts\":" + String(nowEpoch()) + "}";
-  publishMsg(TOPIC_TEMP, p, false);
+  // Hors ligne (ou file pas encore vidée, pour garder l'ordre chronologique) : on met en file.
+  if (!mqtt.connected() || queueCount > 0) {
+    enqueueMeasure(t, h, nowEpoch());
+    Serial.print("(hors ligne, mis en file ");
+    Serial.print(queueCount);
+    Serial.print("/");
+    Serial.print(QUEUE_SIZE);
+    Serial.print(") temp=");
+    Serial.println(t, 1);
+  } else {
+    String p = "{\"temp\":" + String(t, 1) + ",\"hum\":" + String(h, 1) +
+               ",\"ts\":" + String(nowEpoch()) + "}";
+    publishMsg(TOPIC_TEMP, p, false);
+  }
 
   bool inRange = (t >= TEMP_MIN && t <= TEMP_MAX);
   if (inRange) {
@@ -380,6 +453,7 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED) timeClient.update();   // resynchronise l'heure toutes les 60 s
   tryConnectMqtt();
   mqtt.loop();
+  flushQueue();
   handleDoor();
   handleMeasure();
   handleOutputs();

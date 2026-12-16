@@ -255,11 +255,18 @@ export function useFridgeMqtt() {
 
       if (next === 'active') {
         clearTimeout(pauseTimer);
-        if (pausedRef.current) {
+        // Filet de securite : une fermeture restee bloquee ("disconnecting" sans jamais
+        // aboutir) empecherait toute reconnexion. On la force avant de se reconnecter.
+        const stuck = client.disconnecting && !client.disconnected;
+        if (pausedRef.current || stuck) {
           pausedRef.current = false;
-          logLifecycle('premier plan -> reconnexion MQTT');
+          logLifecycle(stuck ? 'premier plan -> fermeture bloquee, reconnexion forcee' : 'premier plan -> reconnexion MQTT');
           setBrokerStatus('connexion...');
-          client.reconnect(); // les messages retenus (status, door, alertes) reviennent aussitot
+          if (stuck) client.disconnecting = false; // end() ignore l'appel si deja "disconnecting"
+          // (si un reconnect() avait ete reporte, mqtt.js le relance lui-meme a la fermeture :
+          // on ne reconnecte que s'il ne l'a pas deja fait, pour eviter deux connexions)
+          if (stuck) client.end(true, () => client.disconnected && client.reconnect());
+          else client.reconnect(); // les messages retenus (status, door, alertes) reviennent aussitot
         } else {
           logLifecycle('premier plan (connexion conservee)');
         }
@@ -271,8 +278,13 @@ export function useFridgeMqtt() {
           // Les anciennes mesures ne sont plus "fraiches" : on oublie l'heure de reception
           // pour ne pas declencher une fausse alerte "mesure perimee" au retour.
           setLastSeen(null);
-          logLifecycle('arriere-plan prolonge -> connexion MQTT fermee proprement');
-          client.end(false);
+          logLifecycle('arriere-plan prolonge -> connexion MQTT fermee');
+          // Fermeture FORCEE : iOS suspend souvent l'app avant ce delai et la socket meurt
+          // en silence. Une fermeture "polie" (end(false)) attendrait alors une reponse qui
+          // ne vient jamais : mqtt.js resterait bloque en "disconnecting" et reconnect()
+          // serait reporte indefiniment (app hors ligne pour toujours). L'app n'a pas de LWT :
+          // ne pas envoyer le paquet DISCONNECT n'a aucun effet cote broker.
+          client.end(true);
         }, BACKGROUND_GRACE_MS);
       }
     });

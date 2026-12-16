@@ -1,18 +1,18 @@
 {
   "expo": {
-    "name": "Frigo Pharmacie",
+    "name": "GardeFroid",
     "slug": "cour-iot-app",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
-    "backgroundColor": "#060A13",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F2F4F7",
     "ios": {
       "supportsTablet": true
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0B6E99",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"

@@ -4,9 +4,9 @@ import { doorAlertMessage, tempAlertMessage } from '../utils/alerts';
 
 // Libelle d'une alerte temperature calculee localement.
 function localTempLabel(t) {
-  if (t > TEMP_MAX) return `Temperature trop haute (${t.toFixed(1)} C)`;
-  if (t < TEMP_MIN) return `Temperature trop basse (${t.toFixed(1)} C)`;
-  return `Temperature hors plage (${t.toFixed(1)} C)`;
+  if (t > TEMP_MAX) return `Température trop haute (${t.toFixed(1).replace('.', ',')} °C)`;
+  if (t < TEMP_MIN) return `Température trop basse (${t.toFixed(1).replace('.', ',')} °C)`;
+  return `Température hors plage (${t.toFixed(1).replace('.', ',')} °C)`;
 }
 
 // Hook : agrege l'etat d'alerte de la chaine du froid.
@@ -64,7 +64,7 @@ export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, l
         if (localActiveRef.current) {
           localActiveRef.current = false;
           setLocalTempAlertActive(false);
-          pushAlert('info', 'Temperature revenue en plage');
+          pushAlert('info', 'Température revenue dans la plage');
         }
         return;
       }
@@ -103,8 +103,8 @@ export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, l
     if (sensorStatus === prevSensor.current) return;
     const prev = prevSensor.current;
     prevSensor.current = sensorStatus;
-    if (sensorStatus === 'offline') pushAlert('danger', 'Capteur muet (statut offline)');
-    else if (sensorStatus === 'online' && prev === 'offline') pushAlert('info', 'Capteur retabli (online)');
+    if (sensorStatus === 'offline') pushAlert('danger', 'Le frigo ne répond plus');
+    else if (sensorStatus === 'online' && prev === 'offline') pushAlert('info', 'Le frigo répond de nouveau');
   }, [sensorStatus]);
 
   // --- Valeurs derivees ---
@@ -125,7 +125,7 @@ export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, l
 
   // "Mesure perimee" : journalisee mais SILENCIEUSE (pas de notification).
   useEffect(() => {
-    if (stale && !prevStale.current) pushAlert('danger', 'Mesure perimee (aucune donnee recente)', true);
+    if (stale && !prevStale.current) pushAlert('danger', 'Aucune mesure récente', true);
     prevStale.current = stale;
   }, [stale]);
 

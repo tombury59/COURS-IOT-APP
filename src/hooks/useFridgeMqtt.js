@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 // Build "dist" de mqtt v4 : utilise le WebSocket global de React Native,
 // sans les modules Node (stream, buffer...) qu'exigerait la v5.
 import mqtt from 'mqtt/dist/mqtt';
@@ -12,15 +13,33 @@ import {
   TOPIC_ALERT_TEMP,
   TOPIC_CMD,
   TOPIC_DOOR,
+  TOPIC_INFO,
   TOPIC_STATUS,
   TOPIC_TEMPERATURE,
   TOPIC_WILDCARD,
   USE_CLOUD,
 } from '../config/fridge';
+import { loadSnapshot, saveSnapshot } from '../services/offlineCache';
+import { latencyStats, nowMs, sleep } from '../utils/latency';
 import { tsToDate } from '../utils/time';
 
 // Delai max d'attente de la reponse de l'objet a une commande.
 const ACK_TIMEOUT_MS = 8000;
+// Cycle de vie : en arriere-plan, on coupe proprement la connexion apres ce delai
+// (un simple aller-retour vers une autre app ne coupe donc rien). L'OS suspendrait
+// de toute facon le JS : autant fermer nous-memes, proprement, et economiser batterie/data.
+const BACKGROUND_GRACE_MS = 30000;
+// Mode hors ligne : on sauvegarde le dernier etat connu au plus toutes les X ms
+// (une mesure arrive toutes les 5 s : inutile d'ecrire a chaque message).
+const CACHE_SAVE_DEBOUNCE_MS = 3000;
+// Mesure de latence : nombre de pings par niveau de QoS, pause entre deux pings, delai de perte.
+const PINGS_PER_QOS = 20;
+const PING_GAP_MS = 150;
+const PING_TIMEOUT_MS = 3000;
+
+function logLifecycle(msg) {
+  console.log(`[cycle de vie ${new Date().toLocaleTimeString()}] ${msg}`);
+}
 
 // Hook : encapsule TOUTE la logique MQTT et expose l'etat "brut" du frigo,
 // tel que decrit par le contrat. L'app CONSOMME ces topics (y compris les
@@ -39,9 +58,38 @@ export function useFridgeMqtt() {
   const [errorMsg, setErrorMsg] = useState(null);
   // Commande "acquitter l'alarme" : etat de l'envoi. L'etat "acquitte" lui-meme
   // vient du champ `muted` des alertes retenues (tempAlert / doorAlert).
+  const [deviceInfo, setDeviceInfo] = useState(null); // frigo/1/info {fw, wifi_fw, ota, ts}
   const [cmdState, setCmdState] = useState('idle'); // idle | envoi | envoyee | erreur
+  const [appState, setAppState] = useState(AppState.currentState); // active | background | inactive
   const clientRef = useRef(null);
   const ackTimerRef = useRef(null);
+  const pausedRef = useRef(false); // vrai quand NOUS avons coupe la connexion (arriere-plan)
+  // Origine des donnees affichees : 'aucune' | 'cache' (telephone) | 'direct' (broker).
+  const [dataSource, setDataSource] = useState('aucune');
+  const [cachedAt, setCachedAt] = useState(null); // date de sauvegarde du cache affiche
+  const liveRef = useRef(false); // vrai des qu'une mesure est arrivee en direct
+  // Latence : pings en cours (id -> {t0, echo, resolve}) et resultat du dernier test.
+  const pingsRef = useRef(new Map());
+  const [latency, setLatency] = useState({ running: false, progress: 0, total: 0, results: null });
+
+  // Demarrage : on affiche le dernier etat connu (cache), sans ecraser ce qui
+  // serait deja arrive du broker entre-temps (messages retenus).
+  useEffect(() => {
+    loadSnapshot().then((s) => {
+      if (!s || liveRef.current) return;
+      setTemp((prev) => prev ?? s.temp);
+      setHum((prev) => prev ?? s.hum);
+      setMeasureTs((prev) => prev ?? s.measureTs);
+      setDoor((prev) => (prev.open === null ? s.door : prev));
+      setTempAlert((prev) => prev ?? s.tempAlert);
+      setDoorAlert((prev) => prev ?? s.doorAlert);
+      setSensorStatus((prev) => (prev === 'inconnu' ? s.sensorStatus : prev));
+      setHistory((prev) => (prev.length ? prev : s.history));
+      setCachedAt(s.savedAt);
+      setDataSource('cache');
+      console.log(`[hors ligne] dernier etat connu restaure (sauvegarde du ${s.savedAt?.toLocaleString()})`);
+    });
+  }, []);
 
   useEffect(() => {
     const options = {
@@ -69,7 +117,8 @@ export function useFridgeMqtt() {
       });
     });
     client.on('reconnect', () => setBrokerStatus('reconnexion...'));
-    client.on('close', () => setBrokerStatus('deconnecte'));
+    // "en pause" = coupure volontaire (arriere-plan), a distinguer d'une vraie panne.
+    client.on('close', () => setBrokerStatus(pausedRef.current ? 'en pause' : 'deconnecte'));
     client.on('offline', () => setBrokerStatus('hors ligne'));
     client.on('error', (err) => setErrorMsg(err?.message || String(err)));
 
@@ -82,6 +131,17 @@ export function useFridgeMqtt() {
         }
         if (topic === TOPIC_TEMPERATURE) {
           const data = JSON.parse(text);
+          if (data.replay) {
+            // Mesure rejouee par la file d'attente de l'objet apres une coupure :
+            // on la range a sa place dans la courbe, sans en faire la valeur "actuelle".
+            const at = tsToDate(data.ts);
+            if (typeof data.temp === 'number' && at) {
+              setHistory((prev) =>
+                [...prev, { value: data.temp, at }].sort((a, b) => a.at - b.at).slice(-HISTORY_SIZE)
+              );
+            }
+            return;
+          }
           if (typeof data.temp === 'number') {
             setTemp(data.temp);
             const at = tsToDate(data.ts) || new Date();
@@ -90,6 +150,8 @@ export function useFridgeMqtt() {
           }
           if (typeof data.hum === 'number') setHum(data.hum);
           setLastSeen(new Date());
+          liveRef.current = true;
+          setDataSource('direct');
           return;
         }
         if (topic === TOPIC_DOOR) {
@@ -105,7 +167,26 @@ export function useFridgeMqtt() {
           setDoorAlert(JSON.parse(text)); // {active, reason, muted, temp, ts}
           return;
         }
+        if (topic === TOPIC_INFO) {
+          setDeviceInfo(JSON.parse(text));
+          return;
+        }
+        if (topic === TOPIC_CMD) {
+          // L'app est abonnee a frigo/1/# : elle recoit l'ECHO de ses propres commandes.
+          // Pour un ping, cet echo mesure l'aller-retour app <-> broker seul.
+          const c = JSON.parse(text);
+          const p = c.action === 'ping' ? pingsRef.current.get(c.id) : null;
+          if (p && p.echo === null) p.echo = nowMs() - p.t0;
+          return;
+        }
         if (topic === TOPIC_ALERT_ACK) {
+          const a = JSON.parse(text);
+          if (a.action === 'pong') {
+            // Reponse de l'objet a un ping : aller-retour complet app -> broker -> objet -> broker -> app.
+            const p = pingsRef.current.get(a.id);
+            if (p) p.resolve({ broker: p.echo, full: nowMs() - p.t0 });
+            return;
+          }
           // Reponse de l'objet {action, applied, ts} : la commande a ete traitee.
           clearTimeout(ackTimerRef.current);
           setCmdState('idle');
@@ -122,6 +203,106 @@ export function useFridgeMqtt() {
       clientRef.current = null;
     };
   }, []);
+
+  // Sauvegarde du dernier etat connu, seulement pour des donnees recues en direct.
+  useEffect(() => {
+    if (dataSource !== 'direct') return;
+    const id = setTimeout(() => {
+      saveSnapshot({ temp, hum, measureTs, door, tempAlert, doorAlert, sensorStatus, history });
+    }, CACHE_SAVE_DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [dataSource, temp, hum, measureTs, door, tempAlert, doorAlert, sensorStatus, history]);
+
+  // Cycle de vie : premier plan -> connecte ; arriere-plan -> coupe apres BACKGROUND_GRACE_MS ;
+  // arret (demontage) -> client.end() dans le nettoyage de l'effet ci-dessus.
+  useEffect(() => {
+    let pauseTimer = null;
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppState(next);
+      const client = clientRef.current;
+      if (!client) return;
+
+      if (next === 'active') {
+        clearTimeout(pauseTimer);
+        if (pausedRef.current) {
+          pausedRef.current = false;
+          logLifecycle('premier plan -> reconnexion MQTT');
+          setBrokerStatus('connexion...');
+          client.reconnect(); // les messages retenus (status, door, alertes) reviennent aussitot
+        } else {
+          logLifecycle('premier plan (connexion conservee)');
+        }
+      } else if (next === 'background') {
+        logLifecycle(`arriere-plan -> deconnexion dans ${BACKGROUND_GRACE_MS / 1000} s si pas de retour`);
+        clearTimeout(pauseTimer);
+        pauseTimer = setTimeout(() => {
+          pausedRef.current = true;
+          // Les anciennes mesures ne sont plus "fraiches" : on oublie l'heure de reception
+          // pour ne pas declencher une fausse alerte "mesure perimee" au retour.
+          setLastSeen(null);
+          logLifecycle('arriere-plan prolonge -> connexion MQTT fermee proprement');
+          client.end(false);
+        }, BACKGROUND_GRACE_MS);
+      }
+    });
+    return () => {
+      clearTimeout(pauseTimer);
+      sub.remove();
+    };
+  }, []);
+
+  // Un ping : resout {broker, full} en ms, ou {broker: null, full: null} si perdu (timeout).
+  const pingOnce = useCallback((qos) => {
+    const client = clientRef.current;
+    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const p = pingsRef.current.get(id);
+        pingsRef.current.delete(id);
+        resolve({ broker: p?.echo ?? null, full: null });
+      }, PING_TIMEOUT_MS);
+      pingsRef.current.set(id, {
+        t0: nowMs(),
+        echo: null,
+        resolve: (r) => {
+          clearTimeout(timer);
+          pingsRef.current.delete(id);
+          resolve(r);
+        },
+      });
+      client.publish(TOPIC_CMD, JSON.stringify({ action: 'ping', id }), { qos });
+    });
+  }, []);
+
+  // Test complet : PINGS_PER_QOS pings en QoS 0, puis autant en QoS 1, l'un apres l'autre.
+  const runLatencyTest = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !client.connected) {
+      setErrorMsg('Mesure impossible : broker non connecte');
+      return;
+    }
+    const total = PINGS_PER_QOS * 2;
+    let done = 0;
+    setLatency({ running: true, progress: 0, total, results: null });
+    const results = {};
+    for (const qos of [0, 1]) {
+      const raw = [];
+      for (let i = 0; i < PINGS_PER_QOS; i++) {
+        raw.push(await pingOnce(qos));
+        done += 1;
+        setLatency((s) => ({ ...s, progress: done }));
+        await sleep(PING_GAP_MS);
+      }
+      results[`qos${qos}`] = {
+        broker: latencyStats(raw.map((r) => r.broker)),
+        full: latencyStats(raw.map((r) => r.full)),
+      };
+    }
+    const at = new Date();
+    setLatency({ running: false, progress: total, total, results: { ...results, at } });
+    // Trace complete dans les logs Expo : c'est la preuve a garder pour le dossier.
+    console.log(`[latence ${at.toISOString()}] ${JSON.stringify(results)}`);
+  }, [pingOnce]);
 
   // Demande a l'objet de couper son buzzer. L'alerte, elle, reste active
   // (pas d'effet de bord) : seul l'objet decide quand elle se termine.
@@ -165,5 +346,11 @@ export function useFridgeMqtt() {
     errorMsg,
     cmdState,
     ackAlarm,
+    appState,
+    dataSource,
+    cachedAt,
+    latency,
+    runLatencyTest,
+    deviceInfo,
   };
 }

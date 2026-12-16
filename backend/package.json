@@ -1,0 +1,15 @@
+{
+  "name": "backend-frigo",
+  "version": "1.0.0",
+  "description": "MQTT -> Supabase ingestion service for the connected fridge",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "private": true,
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "mqtt": "^5.18.0"
+  }
+}

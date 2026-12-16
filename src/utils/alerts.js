@@ -2,16 +2,16 @@
 
 export function tempAlertMessage(a) {
   if (!a) return '';
-  const t = typeof a.temp === 'number' ? ` (${a.temp.toFixed(1)} C)` : '';
+  const t = typeof a.temp === 'number' ? ` (${a.temp.toFixed(1).replace('.', ',')} °C)` : '';
   switch (a.reason) {
     case 'too_hot':
-      return `Temperature trop haute${t}`;
+      return `Température trop haute${t}`;
     case 'too_cold':
-      return `Temperature trop basse${t}`;
+      return `Température trop basse${t}`;
     case 'back_in_range':
-      return 'Temperature revenue en plage';
+      return 'Température revenue dans la plage';
     default:
-      return `Alerte temperature${t}`;
+      return `Alerte température${t}`;
   }
 }
 
@@ -21,7 +21,7 @@ export function doorAlertMessage(a) {
     case 'door_open_too_long':
       return 'Porte ouverte trop longtemps';
     case 'door_closed':
-      return 'Porte refermee';
+      return 'Porte refermée';
     default:
       return 'Alerte porte';
   }

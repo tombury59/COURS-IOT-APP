@@ -23,6 +23,7 @@ export default function App() {
     tempAlert: mqtt.tempAlert,
     doorAlert: mqtt.doorAlert,
     lastSeen: mqtt.lastSeen,
+    brokerStatus: mqtt.brokerStatus,
   });
   // System notification for every new "danger" alert in the log.
   useAlertNotifications(alerts.alerts);

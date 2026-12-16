@@ -6,10 +6,12 @@ const LEVELS = {
   danger: { icon: 'warning', fg: COLORS.danger, bg: COLORS.dangerSoft },
   watch: { icon: 'time-outline', fg: COLORS.warn, bg: COLORS.warnSoft },
   info: { icon: 'information-circle-outline', fg: COLORS.accent, bg: COLORS.accentSoft },
+  ok: { icon: 'checkmark-circle-outline', fg: COLORS.ok, bg: COLORS.okSoft },
 };
 
-// Message banner. level: 'danger' | 'watch' | 'info'.
+// Message banner. level: 'danger' | 'watch' | 'info' | 'ok'.
 // Danger banners are announced by screen readers as soon as they appear.
+// Enter/leave animation is handled by the screen (useSmoothLayout).
 export function Banner({ level = 'danger', children }) {
   const { icon, fg, bg } = LEVELS[level] || LEVELS.info;
   const urgent = level === 'danger';

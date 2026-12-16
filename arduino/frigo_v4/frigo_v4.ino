@@ -26,7 +26,7 @@
 
 // ---------- Version du programme ----------
 // À incrémenter à chaque nouvelle version : c'est elle qui prouve qu'une mise à jour OTA a eu lieu.
-const char* FW_VERSION = "1.1.0";
+const char* FW_VERSION = "1.2.0";
 
 // ---------- Connexion ----------
 const char* MQTT_HOST = "mqtt.romain-gore.fr";
@@ -441,6 +441,33 @@ void handleDoor() {
   }
 }
 
+// ---------- Filtre de vraisemblance ----------
+// La somme de contrôle du DHT11 est une simple addition : une trame presque vide
+// (ex. 0,0,0,4,4) passe pour valide et donne 0,4 °C. Or l'air d'un frigo ne peut pas
+// varier de plus de MAX_JUMP_C entre deux mesures (5 s). Une mesure qui saute plus
+// que ça est mise de côté ; si la suivante la confirme, c'est un vrai changement.
+// Au démarrage, il n'y a pas de référence : la 1re mesure doit être confirmée par la 2e.
+const float MAX_JUMP_C = 5.0;
+float candidateTemp = NAN;   // mesure suspecte en attente de confirmation
+bool tempTrusted = false;    // une mesure a déjà été validée depuis le démarrage
+
+bool isPlausible(float t) {
+  if (tempTrusted && fabs(t - lastTemp) <= MAX_JUMP_C) {
+    candidateTemp = NAN;
+    return true;
+  }
+  if (!isnan(candidateTemp) && fabs(t - candidateTemp) <= MAX_JUMP_C) {
+    candidateTemp = NAN;      // deux mesures cohérentes d'affilée : on l'accepte
+    tempTrusted = true;
+    return true;
+  }
+  candidateTemp = t;
+  Serial.print("Mesure mise de côté en attente de confirmation : ");
+  Serial.print(t, 1);
+  Serial.println(" °C");
+  return false;
+}
+
 void handleMeasure() {
   if (lastMeasure != 0 && millis() - lastMeasure < MEASURE_PERIOD_MS) return;
   lastMeasure = millis();
@@ -451,6 +478,7 @@ void handleMeasure() {
     Serial.println("Lecture du capteur ratée (vérifiez le câblage du DHT11)");
     return;
   }
+  if (!isPlausible(t)) return;   // lecture aberrante (trame du DHT11 corrompue) : ignorée
   lastTemp = t;
 
   // Hors ligne (ou file pas encore vidée, pour garder l'ordre chronologique) : on met en file.

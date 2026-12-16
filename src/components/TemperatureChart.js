@@ -50,9 +50,12 @@ export default function TemperatureChart({ points = [], min, max, height = 180, 
   const lastOk = last && last.value >= min && last.value <= max;
   const stroke = lastOk ? COLORS.accent : COLORS.danger;
   const outCount = values.filter((v) => v < min || v > max).length;
+  // Measures replayed by the device queue after an outage: drawn as distinct dots.
+  const replayCoords = coords.filter((_, i) => valid[i].replay);
+  const replayCount = replayCoords.length;
 
   const summary = n
-    ? `${title} : ${n} mesures de ${fmtTime(valid[0].at)} à ${fmtTime(last.at)}, minimum ${fmtTemp(dataMin)} degrés, maximum ${fmtTemp(dataMax)} degrés, ${outCount} hors plage.`
+    ? `${title} : ${n} mesures de ${fmtTime(valid[0].at)} à ${fmtTime(last.at)}, minimum ${fmtTemp(dataMin)} degrés, maximum ${fmtTemp(dataMax)} degrés, ${outCount} hors plage${replayCount ? `, dont ${replayCount} rattrapées après une coupure` : ''}.`
     : `${title} : aucune mesure pour le moment.`;
 
   return (
@@ -78,6 +81,9 @@ export default function TemperatureChart({ points = [], min, max, height = 180, 
             {n >= 2 && (
               <Path d={buildSmoothPath(coords)} fill="none" stroke={stroke} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
             )}
+            {replayCoords.map((c, i) => (
+              <Circle key={i} cx={c.x} cy={c.y} r={3.5} fill={COLORS.warn} stroke={COLORS.card} strokeWidth={1} />
+            ))}
             <Circle cx={coords[n - 1].x} cy={coords[n - 1].y} r={4} fill={stroke} stroke={COLORS.card} strokeWidth={2} />
             {n >= 2 && (
               <SvgText x={padL} y={height - 4} fontSize={12} fill={COLORS.inkSoft}>{fmtTime(valid[0].at)}</SvgText>
@@ -93,6 +99,12 @@ export default function TemperatureChart({ points = [], min, max, height = 180, 
           </View>
         )}
       </View>
+      {replayCount > 0 && (
+        <View style={styles.legend} importantForAccessibility="no-hide-descendants">
+          <View style={styles.legendDot} />
+          <Text style={styles.legendText}>Mesures rattrapées après une coupure</Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -104,4 +116,7 @@ const styles = StyleSheet.create({
   range: { ...TYPE.caption, color: COLORS.inkSoft, fontVariant: ['tabular-nums'] },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   emptyText: { ...TYPE.caption, color: COLORS.inkSoft },
+  legend: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
+  legendDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.warn },
+  legendText: { ...TYPE.caption, color: COLORS.inkSoft },
 });

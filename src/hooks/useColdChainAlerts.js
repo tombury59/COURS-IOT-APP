@@ -2,6 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { LOCAL_ALERT_DELAY_SEC, STALE_SEC, TEMP_MAX, TEMP_MIN } from '../config/fridge';
 import { doorAlertMessage, tempAlertMessage } from '../utils/alerts';
 
+// Quand le BROKER s'arrete, il publie le "offline" (LWT) de l'objet juste AVANT de
+// couper l'app. Un "offline" n'est donc confirme qu'apres OFFLINE_CONFIRM_SEC sans
+// coupure de l'app : sinon c'est le broker qui tombe, pas le frigo. (Une vraie panne
+// du frigo n'est de toute facon detectee par le broker qu'apres son keepalive.)
+const OFFLINE_CONFIRM_SEC = 5;
+// Apres la reconnexion, l'objet met jusqu'a 60 s a revenir (backoff). Pendant ce
+// delai, on affiche "le frigo se reconnecte" plutot qu'une panne du frigo.
+const RECONNECT_GRACE_SEC = 90;
+
 // Libelle d'une alerte temperature calculee localement.
 function localTempLabel(t) {
   if (t > TEMP_MAX) return `Température trop haute (${t.toFixed(1).replace('.', ',')} °C)`;
@@ -16,15 +25,55 @@ function localTempLabel(t) {
 // l'app calcule elle-meme un FILET DE SECURITE (hors plage > LOCAL_ALERT_DELAY).
 // Elle ajoute aussi deux cas qu'elle seule voit : "capteur muet" (status
 // offline) et "mesure perimee" (plus de donnee recente, non notifiee).
-export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, lastSeen }) {
+export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, lastSeen, brokerStatus }) {
   const [alerts, setAlerts] = useState([]); // journal (plus recent en tete)
   const [now, setNow] = useState(Date.now());
   const [localTempAlertActive, setLocalTempAlertActive] = useState(false);
 
   const prevTempKey = useRef('init');
   const prevDoorKey = useRef('init');
-  const prevSensor = useRef('inconnu');
+  const prevOffline = useRef(false);
   const prevStale = useRef(false);
+
+  // Coupure du broker vue par l'app : a la reconnexion, on ouvre une periode de grace
+  // pour le "offline" retenu. Pas de grace au demarrage (un "offline" retenu y est
+  // une vraie information) ni si le frigo etait deja injoignable avant la coupure.
+  const brokerLive = brokerStatus === 'connecte';
+  const seenLiveRef = useRef(false);
+  const brokerLostRef = useRef(false);
+  const offlineBeforeLossRef = useRef(false);
+  const [graceUntil, setGraceUntil] = useState(0);
+  // Depuis quand le statut est "offline" (null sinon).
+  const [offlineSince, setOfflineSince] = useState(null);
+  const offlineSinceRef = useRef(null);
+  offlineSinceRef.current = offlineSince;
+
+  // Depuis quand la chaine app -> broker -> frigo est retablie : on ne peut pas exiger
+  // une mesure "recente" avant ce moment (le frigo vide d'abord sa file d'attente).
+  const [linkSince, setLinkSince] = useState(0);
+
+  useEffect(() => {
+    setOfflineSince(sensorStatus === 'offline' ? Date.now() : null);
+    if (sensorStatus === 'online') setLinkSince(Date.now());
+  }, [sensorStatus]);
+
+  useEffect(() => {
+    if (brokerLive) {
+      setLinkSince(Date.now());
+      if (brokerLostRef.current && !offlineBeforeLossRef.current) {
+        setGraceUntil(Date.now() + RECONNECT_GRACE_SEC * 1000);
+      }
+      brokerLostRef.current = false;
+      seenLiveRef.current = true;
+    } else if (seenLiveRef.current && !brokerLostRef.current && brokerStatus !== 'en pause') {
+      // "en pause" = coupure volontaire en arriere-plan, pas une panne du broker.
+      brokerLostRef.current = true;
+      // Frigo deja injoignable AVANT la coupure = "offline" confirme, pas celui que
+      // le broker vient de publier en s'arretant.
+      const since = offlineSinceRef.current;
+      offlineBeforeLossRef.current = since !== null && Date.now() - since >= OFFLINE_CONFIRM_SEC * 1000;
+    }
+  }, [brokerLive, brokerStatus]);
 
   // Vrai tant que l'objet signale une alerte temperature ACTIVE.
   // Le filet local tourne sinon (y compris si un alert/temperature retenu
@@ -98,18 +147,27 @@ export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, l
     else if (!wasInit && doorAlert) pushAlert('info', doorAlertMessage(doorAlert));
   }, [doorAlert]);
 
-  // Transition de statut capteur (online/offline).
-  useEffect(() => {
-    if (sensorStatus === prevSensor.current) return;
-    const prev = prevSensor.current;
-    prevSensor.current = sensorStatus;
-    if (sensorStatus === 'offline') pushAlert('danger', 'Le frigo ne répond plus');
-    else if (sensorStatus === 'online' && prev === 'offline') pushAlert('info', 'Le frigo répond de nouveau');
-  }, [sensorStatus]);
-
   // --- Valeurs derivees ---
   const objectActive = !!tempAlert?.active;
-  const sensorOffline = sensorStatus === 'offline';
+  const statusOffline = sensorStatus === 'offline';
+  const inGrace = now < graceUntil;
+  const offlineConfirmed = offlineSince !== null && now - offlineSince >= OFFLINE_CONFIRM_SEC * 1000;
+  // Broker injoignable : on ne sait rien de l'etat du frigo, la banniere "Hors ligne" suffit.
+  // Frigo qui se reconnecte apres une coupure du broker (pas une panne du frigo).
+  const sensorReconnecting = brokerLive && statusOffline && inGrace;
+  // Vraie panne : offline confirme, broker joignable, hors periode de grace.
+  const sensorOffline = brokerLive && statusOffline && offlineConfirmed && !inGrace;
+
+  // Transition "frigo injoignable" -> journal + notification.
+  useEffect(() => {
+    // Broker coupe : etat inconnu, on garde le dernier etat journalise (pas de doublon au retour).
+    if (!brokerLive) return;
+    if (sensorOffline && !prevOffline.current) pushAlert('danger', 'Le frigo ne répond plus');
+    else if (!sensorOffline && prevOffline.current && sensorStatus === 'online') {
+      pushAlert('info', 'Le frigo répond de nouveau');
+    }
+    prevOffline.current = sensorOffline;
+  }, [sensorOffline, sensorStatus, brokerLive]);
   // Alerte temperature = celle de l'objet si active, sinon le filet local.
   const tempAlertActive = objectActive || localTempAlertActive;
   const tempAlertLabel = objectActive
@@ -120,7 +178,11 @@ export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, l
   const doorAlertActive = !!doorAlert?.active;
   const doorAlertLabel = doorAlertMessage(doorAlert);
   const staleSec = lastSeen ? (now - lastSeen.getTime()) / 1000 : null;
-  const stale = !sensorOffline && staleSec !== null && staleSec > STALE_SEC;
+  // Seulement broker joignable : sinon "aucune mesure" s'explique par la coupure elle-meme.
+  // Le delai court depuis la derniere mesure OU le retour de la liaison (le plus recent),
+  // pour ne pas crier "mesure ancienne" pendant les quelques secondes de rattrapage.
+  const silentSec = lastSeen ? (now - Math.max(lastSeen.getTime(), linkSince)) / 1000 : null;
+  const stale = brokerLive && !statusOffline && silentSec !== null && silentSec > STALE_SEC;
   const alertActive = tempAlertActive || doorAlertActive || sensorOffline;
 
   // "Mesure perimee" : journalisee mais SILENCIEUSE (pas de notification).
@@ -137,6 +199,7 @@ export function useColdChainAlerts({ temp, sensorStatus, tempAlert, doorAlert, l
     doorAlertActive,
     doorAlertLabel,
     sensorOffline,
+    sensorReconnecting,
     stale,
     staleSec,
     usingLocalTemp: !objectActive,

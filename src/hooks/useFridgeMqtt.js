@@ -36,6 +36,11 @@ const CACHE_SAVE_DEBOUNCE_MS = 3000;
 const PINGS_PER_QOS = 20;
 const PING_GAP_MS = 150;
 const PING_TIMEOUT_MS = 3000;
+// Rattrapage : l'objet renvoie sa file d'attente par paquets de 10. On considere le
+// rattrapage termine quand plus aucune mesure rejouee n'arrive pendant ce delai,
+// puis on affiche le bilan pendant REPLAY_NOTICE_MS.
+const REPLAY_SETTLE_MS = 1500;
+const REPLAY_NOTICE_MS = 12000;
 
 function logLifecycle(msg) {
   console.log(`[cycle de vie ${new Date().toLocaleTimeString()}] ${msg}`);
@@ -45,7 +50,7 @@ function logLifecycle(msg) {
 // tel que decrit par le contrat. L'app CONSOMME ces topics (y compris les
 // alertes calculees par l'objet), elle ne recalcule pas les regles.
 export function useFridgeMqtt() {
-  const [brokerStatus, setBrokerStatus] = useState('deconnecte'); // lien app <-> broker
+  const [brokerStatus, setBrokerStatus] = useState('connexion...'); // lien app <-> broker (la connexion demarre au montage)
   const [sensorStatus, setSensorStatus] = useState('inconnu'); // online / offline (LWT)
   const [temp, setTemp] = useState(null);
   const [hum, setHum] = useState(null);
@@ -71,6 +76,19 @@ export function useFridgeMqtt() {
   // Latence : pings en cours (id -> {t0, echo, resolve}) et resultat du dernier test.
   const pingsRef = useRef(new Map());
   const [latency, setLatency] = useState({ running: false, progress: 0, total: 0, results: null });
+  // Bilan du dernier rattrapage apres coupure : { count, at } pendant REPLAY_NOTICE_MS, sinon null.
+  const [replayed, setReplayed] = useState(null);
+  const replayCountRef = useRef(0);
+  const replaySettleRef = useRef(null);
+  const replayNoticeRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      clearTimeout(replaySettleRef.current);
+      clearTimeout(replayNoticeRef.current);
+    },
+    []
+  );
 
   // Demarrage : on affiche le dernier etat connu (cache), sans ecraser ce qui
   // serait deja arrive du broker entre-temps (messages retenus).
@@ -137,9 +155,22 @@ export function useFridgeMqtt() {
             const at = tsToDate(data.ts);
             if (typeof data.temp === 'number' && at) {
               setHistory((prev) =>
-                [...prev, { value: data.temp, at }].sort((a, b) => a.at - b.at).slice(-HISTORY_SIZE)
+                [...prev, { value: data.temp, at, replay: true }].sort((a, b) => a.at - b.at).slice(-HISTORY_SIZE)
               );
             }
+            // L'objet est vivant : une mesure rejouee compte pour la detection "mesure perimee".
+            setLastSeen(new Date());
+            // Bilan visible du rattrapage, une fois le dernier paquet recu.
+            replayCountRef.current += 1;
+            clearTimeout(replaySettleRef.current);
+            replaySettleRef.current = setTimeout(() => {
+              const count = replayCountRef.current;
+              replayCountRef.current = 0;
+              console.log(`[file d'attente] ${count} mesures rattrapees apres coupure`);
+              setReplayed({ count, at: new Date() });
+              clearTimeout(replayNoticeRef.current);
+              replayNoticeRef.current = setTimeout(() => setReplayed(null), REPLAY_NOTICE_MS);
+            }, REPLAY_SETTLE_MS);
             return;
           }
           if (typeof data.temp === 'number') {
@@ -352,5 +383,6 @@ export function useFridgeMqtt() {
     latency,
     runLatencyTest,
     deviceInfo,
+    replayed,
   };
 }

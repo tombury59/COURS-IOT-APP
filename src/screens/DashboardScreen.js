@@ -10,9 +10,10 @@ import { Logo } from '../components/Logo';
 import TemperatureChart from '../components/TemperatureChart';
 import { TemperatureScale } from '../components/TemperatureScale';
 import { STALE_SEC, TEMP_MAX, TEMP_MIN } from '../config/fridge';
+import { useSmoothLayout } from '../hooks/useSmoothLayout';
+import { useStableValue } from '../hooks/useStableValue';
 import { COLORS, RADII, SCREEN_PADDING, SHADOW, TOUCH_MIN, TYPE } from '../theme/tokens';
 import { fmtDateTime, fmtTemp, fmtTime, spokenTemp } from '../utils/format';
-import { brokerLabel as toBrokerLabel } from '../utils/labels';
 import { fmtDuration } from '../utils/time';
 
 
@@ -21,6 +22,16 @@ const TONES = {
   warn: { fg: COLORS.warn, bg: COLORS.warnSoft },
   danger: { fg: COLORS.danger, bg: COLORS.dangerSoft },
   neutral: { fg: COLORS.inkSoft, bg: '#EEF1F4' },
+};
+
+// Header connection badge, one entry per user-visible state.
+const CONN_BADGE = {
+  ok: { label: 'Connecté', color: COLORS.ok, dot: COLORS.ok },
+  connecting: { label: 'Connexion…', color: COLORS.inkSoft, dot: COLORS.inkFaint },
+  offline: { label: 'Hors ligne', color: COLORS.inkSoft, dot: COLORS.inkFaint },
+  pause: { label: 'En pause', color: COLORS.inkSoft, dot: COLORS.inkFaint },
+  fridgeWaiting: { label: 'Frigo en attente', color: COLORS.warn, dot: COLORS.warn },
+  fridgeOffline: { label: 'Frigo hors ligne', color: COLORS.danger, dot: COLORS.danger },
 };
 
 // Small square card: icon, label, value.
@@ -39,13 +50,26 @@ function Tile({ icon, label, value, tone = 'neutral' }) {
 
 // Dashboard: presentation only, all state comes from props.
 export default function DashboardScreen({ mqtt, alerts }) {
-  const { brokerStatus, temp, hum, measureTs, lastSeen, door, errorMsg, history } = mqtt;
-  const { alertActive, tempAlertActive, doorAlertActive, doorAlertLabel, sensorOffline, stale, staleSec } = alerts;
+  const { brokerStatus, temp, hum, measureTs, lastSeen, door, errorMsg, history, replayed } = mqtt;
+  const { alertActive, tempAlertActive, doorAlertActive, doorAlertLabel, sensorOffline, sensorReconnecting, stale, staleSec } =
+    alerts;
 
   const hasTemp = typeof temp === 'number';
   const inRange = hasTemp && temp >= TEMP_MIN && temp <= TEMP_MAX;
   const isBrokerLive = brokerStatus === 'connecte';
-  const brokerLabel = toBrokerLabel(brokerStatus);
+
+  // Header badge: the whole chain app -> server -> fridge, not only the broker link.
+  // While the broker is down, mqtt.js cycles reconnect/close/offline every few seconds:
+  // all of these are one state for the user. The label is also debounced so that a
+  // state lasting a few ms (e.g. "connected" before the retained "offline") never shows.
+  let connKey;
+  if (brokerStatus === 'en pause') connKey = 'pause';
+  else if (brokerStatus === 'connexion...') connKey = 'connecting';
+  else if (!isBrokerLive) connKey = 'offline';
+  else if (sensorReconnecting) connKey = 'fridgeWaiting';
+  else if (sensorOffline) connKey = 'fridgeOffline';
+  else connKey = 'ok';
+  const conn = CONN_BADGE[useStableValue(connKey)];
 
   // ---- Main status: one sentence + one tone ----
   let status;
@@ -81,6 +105,19 @@ export default function DashboardScreen({ mqtt, alerts }) {
     ? 'En attente du frigo…'
     : 'Couper l’alarme sonore';
 
+  // ---- Banners: which ones are visible (their changes are animated) ----
+  const show = {
+    offline: hasTemp && (!isBrokerLive || showingCache),
+    sensorOffline,
+    reconnecting: sensorReconnecting,
+    door: doorAlertActive,
+    replayed: !!replayed,
+    // Broker down: the offline banner already explains why no measure arrives.
+    stale: isBrokerLive && !alertActive && stale,
+    error: !!errorMsg,
+  };
+  useSmoothLayout(Object.values(show).map(Number).join(''));
+
   const measuredAt = measureTs ? `Mesurée à ${fmtTime(measureTs, true)}` : lastSeen ? 'Heure de mesure inconnue' : 'Aucune mesure reçue';
   const heroLabel = hasTemp
     ? `${status.text}. Température ${spokenTemp(temp)}, plage autorisée de ${TEMP_MIN} à ${TEMP_MAX} degrés. ${measuredAt}.`
@@ -94,18 +131,28 @@ export default function DashboardScreen({ mqtt, alerts }) {
       <View style={styles.header}>
         <Logo size={40} />
         <Text style={[styles.title, styles.flex1]} accessibilityRole="header">GardeFroid</Text>
-        <Glass style={styles.conn} accessible accessibilityLabel={`Connexion : ${brokerLabel}`}>
-          <View style={[styles.connDot, { backgroundColor: isBrokerLive ? COLORS.ok : COLORS.inkFaint }]} />
-          <Text style={[styles.connText, { color: isBrokerLive ? COLORS.ok : COLORS.inkSoft }]}>{brokerLabel}</Text>
+        <Glass style={styles.conn} accessible accessibilityLabel={`Connexion : ${conn.label}`}>
+          <View style={[styles.connDot, { backgroundColor: conn.dot }]} />
+          <Text style={[styles.connText, { color: conn.color }]} numberOfLines={1}>
+            {conn.label}
+          </Text>
         </Glass>
       </View>
 
       {/* Messages */}
-      {hasTemp && (!isBrokerLive || showingCache) && <Banner level="watch">{offlineText}</Banner>}
-      {sensorOffline && <Banner level="danger">Le frigo ne répond plus. Vérifiez son alimentation et son Wi-Fi.</Banner>}
-      {doorAlertActive && <Banner level="danger">{`${doorAlertLabel}. Refermez la porte.`}</Banner>}
-      {!alertActive && stale && <Banner level="watch">{`Aucune mesure depuis ${fmtDuration(staleSec)} (seuil ${STALE_SEC} s).`}</Banner>}
-      {errorMsg && <Banner level="info">{errorMsg}</Banner>}
+      {show.offline && <Banner level="watch">{offlineText}</Banner>}
+      {show.sensorOffline && <Banner level="danger">Le frigo ne répond plus. Vérifiez son alimentation et son Wi-Fi.</Banner>}
+      {show.reconnecting && <Banner level="watch">Le frigo se reconnecte au serveur après la coupure…</Banner>}
+      {show.door && <Banner level="danger">{`${doorAlertLabel}. Refermez la porte.`}</Banner>}
+      {show.replayed && (
+        <Banner level="ok">
+          {replayed.count > 1
+            ? `${replayed.count} mesures rattrapées après la coupure, replacées à leur heure sur la courbe.`
+            : '1 mesure rattrapée après la coupure, replacée à son heure sur la courbe.'}
+        </Banner>
+      )}
+      {show.stale && <Banner level="watch">{`Aucune mesure depuis ${fmtDuration(staleSec)} (seuil ${STALE_SEC} s).`}</Banner>}
+      {show.error && <Banner level="info">{errorMsg}</Banner>}
 
       {/* Main card: status, reading, gauge */}
       <View style={styles.hero} accessible accessibilityLabel={heroLabel}>

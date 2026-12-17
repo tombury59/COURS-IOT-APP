@@ -26,7 +26,7 @@
 
 // ---------- Version du programme ----------
 // À incrémenter à chaque nouvelle version : c'est elle qui prouve qu'une mise à jour OTA a eu lieu.
-const char* FW_VERSION = "1.2.0";
+const char* FW_VERSION = "1.3.0";
 
 // ---------- Connexion ----------
 const char* MQTT_HOST = "mqtt.romain-gore.fr";
